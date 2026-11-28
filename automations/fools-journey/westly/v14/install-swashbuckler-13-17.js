@@ -71,7 +71,7 @@ const invigorate = async () => {
 // Parrying Stance activity: roll / activityRollFinished / 50.
 const parry = async () => {
     const me = workflow.actor;
-    const roll = await new Roll('1d6').evaluate();
+    const roll = await nixRoll('1d6', {actor: me, label: 'Parrying Stance: 1d6'});
     await roll.toMessage({speaker: ChatMessage.getSpeaker({actor: me}), flavor: 'Parrying Stance: bonus to AC until the start of your next turn'});
     const getFx = (a, id) => (actorUtils.getEffectByIdentifier ?? documentUtils.getEffectByIdentifier)(a, id);
     const old = getFx(me, 'nixParryingStance');

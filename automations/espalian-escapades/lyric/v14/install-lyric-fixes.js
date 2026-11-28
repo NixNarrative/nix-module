@@ -97,7 +97,7 @@ const trance = async () => {
     for (const e of me.effects.filter(e => e.flags?.world?.nixTrance)) await documentUtils.deleteDocument(e);
     let season = res.season || cur;
     if (season === 'roll') {
-        const r = await new Roll('1d4').evaluate();
+        const r = await nixRoll('1d4', {actor: me, label: 'Eladrin Season (1 Autumn, 2 Winter, 3 Spring, 4 Summer): 1d4'});
         await r.toMessage({speaker: ChatMessage.getSpeaker({actor: me}), flavor: 'Eladrin Season (1 Autumn, 2 Winter, 3 Spring, 4 Summer)'});
         season = ['autumn', 'winter', 'spring', 'summer'][r.total - 1];
     }

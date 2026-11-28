@@ -103,9 +103,11 @@ const robe = async () => {
     const saveAll = async v => { for (const p of peers) await documentUtils.setFlag(p, 'world', 'nixRobe', v); };
     let st = peers.map(p => p.flags?.world?.nixRobe).find(v => v?.patches);
     if (!st?.patches) {
-        const n = (await new Roll('4d4').evaluate()).total;
+        const n = (await nixRoll('4d4', {actor: me, label: item.name + ': extra patches (4d4)'})).total;
         const extra = [];
-        for (let i = 0; i < n; i++) { const r = (await new Roll('1d100').evaluate()).total; extra.push(TABLE.find(([hi]) => r <= hi)[1]); }
+        // 1.7.9: all the d100s in one window (Nix 2026-11-28).
+        const d100s = n ? await nixRolls(Array.from({length: n}, (_, i) => ({formula: '1d100', flavor: 'Patch ' + (i + 1)})), {actor: me, label: item.name + ': ' + n + ' patches (' + n + ' x 1d100)'}) : [];
+        for (const d of d100s) { const r = d.total; extra.push(TABLE.find(([hi]) => r <= hi)[1]); }
         st = {patches: BASE.flatMap(b => [b, b]).concat(extra)};
         await saveAll(st);
         await ChatMessage.create({whisper: ChatMessage.getWhisperRecipients('GM'), speaker: ChatMessage.getSpeaker({actor: me}),

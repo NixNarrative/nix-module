@@ -278,6 +278,32 @@ const solaris = find(/^solaris/i), nocturna = find(/^nocturna/i);
 if (bond) report.push('<li>Twin Blades bond present' + (bond.system.attuned ? ' and attuned' : ' (<b>not attuned</b>)') + '.</li>');
 else if (solaris || nocturna) report.push('<li><b>No Twin Blades bond item.</b> Run the v13 Westly fixes once on v13, or attune the swords directly.</li>');
  
+// ---- 0b. Blade extra damage on the weapon's own roll (1.7.9) ------------------------------------
+// Each blade's attack had its extra 1d6 (Nocturna necrotic, Solaris radiant) as a second damage part, which dnd5e
+// rolls as a separate damage roll (two damage rolls / cards per hit). Move it into the base damage's bonus as a
+// flavored term (Nocturna: 1d6[necrotic]), like Earwyn's Radiant Strikes (1d8[radiant]): one roll, Midi still splits
+// the damage by type, a critical doubles it. The Sneak Attack retyping counts rolls at roll time, so it still works.
+for (const [blade, type] of [[nocturna, 'necrotic'], [solaris, 'radiant']]) {
+    if (!blade) continue;
+    const term = '1d6[' + type + ']';
+    const bonus = String(blade.system.damage?.base?.bonus ?? '').trim();
+    const has = bonus.toLowerCase().includes('[' + type + ']');
+    let moved = 0;
+    for (const act of blade.system.activities?.contents ?? []) {
+        const parts = act.damage?.parts ?? [];
+        const keep = parts.filter(pt => !(!pt.custom?.enabled && pt.number === 1 && pt.denomination === 6 && !String(pt.bonus ?? '').trim()
+            && (pt.types ? [...pt.types] : []).length === 1 && [...pt.types][0] === type));
+        if (keep.length === parts.length) continue;
+        await act.update({'damage.parts': keep.map(pt => (typeof pt.toObject === 'function' ? pt.toObject() : foundry.utils.deepClone(pt)))});
+        moved++;
+    }
+    const add = !has && (moved || !bonus);
+    if (add) await blade.update({'system.damage.base.bonus': bonus ? bonus + ' + ' + term : term});
+    if (add) report.push('<li><b>' + blade.name + ':</b> extra ' + term + ' now rolls with the weapon\'s piercing damage (one damage roll per hit).</li>');
+    else if (has) report.push('<li>' + blade.name + ': extra ' + type + ' already on the weapon roll (' + bonus + ')' + (moved ? '; removed a leftover separate ' + type + ' part' : '') + '.</li>');
+    else report.push('<li><b>Check ' + blade.name + ':</b> no separate 1d6 ' + type + ' part found and its damage bonus is "' + bonus + '": left alone.</li>');
+}
+
 // ---- 1. Cunning Strike: Radiant / Silent Strike, Goad, Awe ------------------------------------
 const sneak = actor.items.find(i => /^sneak attack$/i.test(i.name.trim()));
 const cs = actor.items.find(i => /^cunning strike$/i.test(i.name.trim()));
@@ -322,6 +348,25 @@ else {
     for (const id of stale) await cs.update({['flags.chris-premades.embeddedActivityMacros.-=' + id]: null});
     report.push('<li>Panache (5.5): <b>Goad</b> (1d6) and <b>Awe</b> (3d6) in the Cunning Strike menu, save DC 8 + Dex + proficiency.</li>');
     if (premadeOn(sneak) !== 'cpr2') report.push('<li><b>Sneak Attack</b> has no Chris\'s Premades 2 automation: apply it in the Medkit (it runs the Cunning Strike menu on v14).</li>');
+    // 1.7.9: Poison / Trip / Withdraw show in Chris's Premades 2's menu only from its own Cunning Strike (attackRider-tagged).
+    const baseUntagged = cs.system.activities.contents.filter(a => /^(poison|trip|withdraw)\b/i.test(a.name ?? '')
+        && !(a.flags?.cat?.macros?.roll ?? []).some(m => m?.identifier === 'attackRider'));
+    if (baseUntagged.length) report.push('<li><b>Missing from the Sneak Attack menu:</b> ' + baseUntagged.map(a => a.name).join(', ')
+        + ' (the D&amp;D Beyond Cunning Strike). Apply <b>Cunning Strike</b> in the Medkit (Chris\'s Premades 2), then run this installer again: it adds Silent / Radiant Strike, Goad and Awe back.</li>');
+    // 1.7.9: Chris's Premades 2's Poison is offered only with an item identified 'poisoners-kit' (2024 rule) and is
+    // hidden while the actor has Envenom Weapons ('envenom-weapons'): attackRider requiredItems / suppressedBy.
+    const poisonAct = cs.system.activities.contents.find(a => /^poison\b/i.test(a.name ?? '')
+        && (a.flags?.cat?.macros?.roll ?? []).some(m => m?.identifier === 'attackRider'));
+    if (poisonAct) {
+        const pcfg = poisonAct.flags?.cat?.genericConfig?.['chris-premades']?.attackRider ?? {};
+        const idOf = i => i.system?.identifier ?? '';
+        const needs = (pcfg.requiredItems ?? []).filter(Boolean);
+        const blocks = (pcfg.suppressedBy ?? []).filter(Boolean);
+        if (needs.length && !actor.items.some(i => needs.includes(idOf(i)))) report.push('<li><b>Poison not in the Sneak Attack menu:</b> Chris\'s Premades 2 offers it only when ' + actor.name
+            + ' has a <b>Poisoner\'s Kit</b> (an item with identifier <code>' + needs.join(' / ') + '</code>; the 2024 rule needs one). Add the kit from the compendium, or set an existing item\'s identifier (Details tab) to <code>poisoners-kit</code>.</li>');
+        const blocker = actor.items.find(i => blocks.includes(idOf(i)));
+        if (blocker) report.push('<li><b>Poison hidden:</b> "' + blocker.name + '" (identifier ' + idOf(blocker) + ') suppresses Chris\'s Premades 2\'s Cunning Strike Poison.</li>');
+    }
     if (premadeOn(cs) === 'cpr1') report.push('<li><b>Check:</b> Cunning Strike still carries the Chris\'s Premades 1 tag. If Chris\'s Premades 2\'s Sneak Attack doesn\'t offer the strike menu, apply Cunning Strike in the Medkit and run this installer again (it re-adds Radiant, Silent, Goad and Awe if the Medkit removes them).</li>');
 }
 const auto = actor.items.find(i => /^auto sneak attack/i.test(i.name));

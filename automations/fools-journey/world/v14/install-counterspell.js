@@ -70,7 +70,7 @@ const counterspell = async () => {
         return ['innate', 'atwill'].includes(method) && (method === 'atwill' || (item.system.uses?.value ?? 0) > 0);
     };
     const say = (a, content) => ChatMessage.create({speaker: ChatMessage.getSpeaker({actor: a}), content});
-    const rollFor = async (formula) => await new Roll(formula).evaluate();
+    const rollFor = async (formula, actor, label) => await nixRoll(formula, {actor, label: label + ': ' + formula});
     const giveSlotBack = async (a, key, item) => {
         if (key === 'innate') {
             if (item?.system.uses?.max) await documentUtils.update(item, {'system.uses.spent': Math.max(0, (item.system.uses.spent ?? 0) - 1)});
@@ -133,7 +133,7 @@ const counterspell = async () => {
         const name = r.document.name;
         const csMod = spellMod(ra), tMod = spellMod(targetActor);
         await say(ra, '<b>Spell Duel!</b> ' + name + ' clashes with ' + targetActor.name + '\'s ' + targetName + '.');
-        const csRoll = await rollFor('1d20 + ' + csMod + ' + ' + pay.level);
+        const csRoll = await rollFor('1d20 + ' + csMod + ' + ' + pay.level, ra, pay.item.name + ' (Spell Duel, ' + name + ')');
         await csRoll.toMessage({speaker: ChatMessage.getSpeaker({actor: ra}),
             flavor: pay.item.name + ' (Spell Duel): d20 + spellcasting ' + csMod + ' + slot level ' + pay.level});
         const nat20 = csRoll.dice?.[0]?.results?.some(x => x.active !== false && x.result === 20) ?? csRoll.dice?.[0]?.total === 20;
@@ -142,7 +142,7 @@ const counterspell = async () => {
             await say(ra, '<b>Spell Duel:</b> natural 20! ' + name + ' absorbed ' + targetActor.name
                 + '\'s spell energy and their spell slot is not spent.');
         }
-        const tRoll = await rollFor('1d20 + ' + tMod + ' + ' + targetLevel);
+        const tRoll = await rollFor('1d20 + ' + tMod + ' + ' + targetLevel, targetActor, targetName + ' (Spell Duel, ' + targetActor.name + ')');
         await tRoll.toMessage({speaker: ChatMessage.getSpeaker({actor: targetActor}),
             flavor: targetName + ' (Spell Duel): d20 + spellcasting ' + tMod + ' + spell level ' + targetLevel});
         const tie = csRoll.total === tRoll.total;

@@ -157,7 +157,7 @@ const nixFate = async ({kind, roll, target, rollerToken}) => {
                 ? '<b>Weal:</b> ' + who + ' just failed a ' + label + ' (' + current.total + '). Use your reaction to add 1d6?'
                 : '<b>Woe:</b> ' + who + ' just succeeded on a ' + label + ' (' + current.total + '). Use your reaction to subtract 1d6?';
             if (!await dialogUtils.confirm(omen.name, text, {userId})) continue;
-            const r = await new Roll('1d6').evaluate();
+            const r = await nixRoll('1d6', {actor: me, label: (sign > 0 ? 'Weal' : 'Woe') + ': 1d6'});
             await r.toMessage({speaker: ChatMessage.getSpeaker({actor: me}), flavor: omen.name + (sign > 0 ? ': Weal' : ': Woe')});
             await documentUtils.update(omen, {'system.uses.spent': (omen.system.uses.spent ?? 0) + 1});
             if (inCombat) await actorUtils.setReactionUsed(me);
@@ -249,7 +249,7 @@ const portentRoll = async () => {
     const me = portent.actor;
     const wiz = me.classes?.wizard?.system.levels ?? 0;
     const count = wiz >= 14 ? 3 : 2;
-    const r = await new Roll(count + 'd20').evaluate();
+    const r = await nixRoll(count + 'd20', {actor: me, label: 'Portent: ' + count + 'd20'});
     await r.toMessage({speaker: ChatMessage.getSpeaker({actor: me}), flavor: portent.name + ': foretelling rolls'}, {rollMode: 'gmroll'});
     const rolls = r.dice[0].results.map(x => Number(x.result));
     await portent.setFlag('world', 'nixPortent', {rolls, rolledAt: Date.now()});

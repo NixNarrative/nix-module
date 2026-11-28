@@ -25,6 +25,7 @@ import {cfgOf, moveSeals, placeSeal, promptBurn, sealsOf, sealsOn, tokenOf} from
 import {canUse, fixedTargets, fx, ident, teleport, toDoc, toObj} from './engine.mjs';
 import {conduitRange as conduitFt, sealRange} from './illrigger-range.mjs';
 import {legendaryResistance as juggernautLR} from './juggernaut.mjs';
+import {nixRoll} from '../roll-tool.mjs';
 
 export const SOURCE = MODULE_ID;
 export const RULES = 'all';
@@ -293,7 +294,7 @@ async function bloodPriceLegendary({document: item, actor, token, roll, config, 
     }
     if (npc) await U().documentUtils.update(actor, {'system.resources.legres.spent': (actor.system.resources.legres.spent ?? 0) + 1});
     else await U().documentUtils.update(lr, {'system.uses.spent': (lr.system.uses.spent ?? 0) + 1});
-    const bleed = n ? (await new Roll(n + 'd10').evaluate()).total : 0;
+    const bleed = n ? (await nixRoll(n + 'd10', {actor, label: 'Legendary Resistance (Blood Price), bleed: ' + n + 'd10'})).total : 0;
     await say(actor, '<b>Legendary Resistance (Blood Price):</b> ' + esc(actor.name) + ' succeeds instead'
         + (bleed ? ' and bleeds ' + bleed + ' hit points (' + n + 'd10).' : ' without bleeding.'));
     const newRoll = await U().rollUtils.addToRoll(roll, String(dc - roll.total));

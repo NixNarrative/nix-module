@@ -35,14 +35,14 @@ const grappleScript = async () => {
     const sign = n => (n < 0 ? ' - ' + Math.abs(n) : ' + ' + n);
     // Tentacle: Athletics with the wearer's Strength and proficiency.
     const athMod = wearer ? (wearer.system.abilities.str.mod + (wearer.system.attributes.prof ?? 0)) : (tent.system.skills?.ath?.total ?? tent.system.abilities.str.mod);
-    const tRoll = await new Roll('1d20' + sign(athMod)).evaluate();
+    const tRoll = await nixRoll('1d20' + sign(athMod), {actor: wearer ?? tent, label: 'Spectral Tentacle grapple (Athletics): 1d20' + sign(athMod)});
     await tRoll.toMessage({speaker: ChatMessage.getSpeaker({token: mine.document}), flavor: 'Spectral Tentacle grapple: Athletics (d20' + sign(athMod) + ')'});
     const ta = target.actor;
     const tAth = ta.system.skills?.ath?.total ?? ta.system.abilities.str.mod;
     const tAcr = ta.system.skills?.acr?.total ?? ta.system.abilities.dex.mod;
     const useAcr = tAcr > tAth;
     const aMod = useAcr ? tAcr : tAth;
-    const dRoll = await new Roll('1d20' + sign(aMod)).evaluate();
+    const dRoll = await nixRoll('1d20' + sign(aMod), {actor: ta, label: target.document.name + ' resists the tentacle (' + (useAcr ? 'Acrobatics' : 'Athletics') + '): 1d20' + sign(aMod)});
     await dRoll.toMessage({speaker: ChatMessage.getSpeaker({token: target.document}),
         flavor: target.document.name + ' resists the tentacle: ' + (useAcr ? 'Acrobatics' : 'Athletics') + ' (d20' + sign(aMod) + ')'});
     const score = '(' + tRoll.total + ' vs ' + dRoll.total + ')';
@@ -198,6 +198,11 @@ for (const k of ['summon', 'move']) {
     catMacros[k].push({source: 'cat', rules: 'all', identifier: 'summon'});
 }
 await ring.update({'flags.cat.macros': catMacros});
+// 1.7.9: CAT's summon generic spawns from flags.cat.genericConfig.cat.summon (which activity, which profile), the way
+// Chris's Premades 2's summon spells are set up (Summon Beast, Spiritual Weapon). Without it the placement did nothing
+// and only the chat card's Summon button made the tentacle. replaceExisting: CAT removes the old tentacle itself.
+if (summon) await ring.update({'flags.cat.genericConfig.cat.summon': {activityId: summon.id, replaceExisting: true,
+    summons: [{profile: summon.profiles?.[0]?._id ?? 'nixTentacleProf0', name: 'Spectral Tentacle', initiative: 'follows'}]}});
  
 const cha = actor.system.abilities.cha.mod, prof = actor.system.attributes.prof, lvl = actor.system.details?.level ?? 1;
 report.push('<li><b>Summon Tentacle</b> (Action): dnd5e\'s summon window, then place it within 20 ft. AC ' + (10 + cha) + ', HP ' + (2 * lvl)

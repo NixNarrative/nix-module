@@ -92,7 +92,7 @@ const uncanny = async () => {
     else {
         if (feat.system.uses?.max) await documentUtils.update(feat, {'system.uses.spent': (feat.system.uses.spent ?? 0) + 1});
         const die = me.system.scale?.monk?.['martial-arts']?.die ?? ('1d' + (level >= 17 ? 12 : level >= 11 ? 10 : level >= 5 ? 8 : 6));
-        const r = await new Roll(die + ' + ' + level).evaluate();
+        const r = await nixRoll(die + ' + ' + level, {actor: me, label: 'Uncanny Metabolism: ' + die + ' + ' + level});
         await r.toMessage({speaker: ChatMessage.getSpeaker({actor: me}), flavor: feat.name + ': healing'});
         const hp = me.system.attributes.hp;
         await documentUtils.update(me, {'system.attributes.hp.value': Math.min(hp.max, hp.value + r.total)});
@@ -203,6 +203,8 @@ const flurry = async () => {
     //    "[Target] Strike 1/3: 1d20 + mod + prof | Damage: 1dX + mod" (attack d20 + damage die).
     //    If Midi needs one more die (unexpected advantage, a crit), a small box asks.
     // 3. Each strike resolves through Midi as a normal Unarmed Strike with those dice.
+    //    1.7.9: with CAT Manual Rolls on for Nox, steps 2-3 stand down: no dice windows of ours,
+    //    CAT asks each strike's attack and damage itself (Nix 2026-11-28).
     //    A target out of reach: "move next to it, then Strike". A target that drops:
     //    the strikes left can go to another hostile creature within 65 ft.
     const V14 = true;
@@ -332,7 +334,16 @@ const flurry = async () => {
             content: '<b>' + lucky.name + ':</b> ' + ta.name + ' spends a Luck Point. That strike of ' + me.name + '\'s ' + feature.name + ' has Disadvantage.'});
     }
     globalThis.nixLuckyPending = Object.keys(luckyQueues).length ? {attacker: me.uuid, queues: luckyQueues} : null;
-    const prerolls = await Promise.all(plan.map((t, i) => {
+    // CAT Manual Rolls: our pre-rolled window has no actor or workflow, so CAT would roll it
+    // digitally and then ask the damage again in its own window. Let CAT ask instead.
+    const catManual = (() => {
+        try {
+            if (!game.modules.get('cat')?.active || !game.settings.get('cat', 'manualRollsEnabled')) return false;
+            const resolver = CONFIG.Dice.fulfillment.methods.cat?.resolver;
+            return resolver?.shouldForce ? !!resolver.shouldForce(me) : true;
+        } catch { return false; }
+    })();
+    const prerolls = catManual ? [] : await Promise.all(plan.map((t, i) => {
         const r = new Roll((twoD20[i] ? '2d20' : '1d20') + ' + ' + (crits[i] ? 2 : 1) + 'd' + faces);
         Object.defineProperty(r, 'formula', {value: header(t, i, twoD20[i], crits[i]), configurable: true});
         return r.evaluate();
@@ -408,7 +419,7 @@ const flurry = async () => {
     const animated = new Set();
     const pressed = new Set();                                        // targets he chose to strike from where he stands
     try {
-        await game.settings.set('core', 'diceConfiguration', patched);
+        if (!catManual) await game.settings.set('core', 'diceConfiguration', patched);
         let i = 0;
         while (i < plan.length) {
             let t = plan[i];
@@ -436,9 +447,11 @@ const flurry = async () => {
                 if (go !== 'strike') { const skip = t.id; while (i < plan.length && plan[i].id === skip) { luckyQueues[plan[i].actor?.uuid]?.shift(); i++; } continue; }
                 if (dist(t) > reach) pressed.add(t.id);
             }
-            const v = valuesOf(prerolls[i]);
-            queue[20] = [...v.atk];
-            queue[faces] = [...v.dmg];
+            if (!catManual) {
+                const v = valuesOf(prerolls[i]);
+                queue[20] = [...v.atk];
+                queue[faces] = [...v.dmg];
+            }
             current = '[' + t.document.name + '] Strike ' + (i + 1);
             phase = 'attack';
             let wf = null;
@@ -448,7 +461,7 @@ const flurry = async () => {
             i++;
         }
     } finally {
-        await game.settings.set('core', 'diceConfiguration', original);
+        if (!catManual) await game.settings.set('core', 'diceConfiguration', original);
         for (const [h, id] of hooks) Hooks.off(h, id);
         // Chris's Premades' own Flurry of Blows (prompt switched off by the installer) has nothing left to do.
         workflow.targets = new Set();
@@ -549,7 +562,7 @@ const flurry = async () => {
         }
         await dropOld(it, [NAME]);
         report.push('<li>Flurry of Blows (on <b>' + it.name + '</b>): one hostile target gets all ' + (2 + ((actor.classes?.monk?.system.levels ?? 0) >= 10 ? 1 : 0))
-            + ' strikes; several targets: a pop-up splits them; no target: a pop-up of hostile creatures within 65 ft. One dice window per strike (attack + damage), like Eldritch Blast. '
+            + ' strikes; several targets: a pop-up splits them; no target: a pop-up of hostile creatures within 65 ft. One dice window per strike (attack + damage), like Eldritch Blast; with CAT Manual Rolls on, CAT asks each strike\'s attack and damage instead. '
             + notes.join(' ') + ' <i>Re-applying Monk\'s Focus in the Medkit removes this; run Nox fixes again after.</i></li>');
     }
 }

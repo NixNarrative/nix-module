@@ -96,6 +96,10 @@ export const ENTRIES = [
     {id: 'war-caster', title: 'War Caster', kind: 'world', file: fj('world/install-war-caster.js'), campaigns: [FJ, CR], order: 16,
         v14: {file: fj('world/v14/install-war-caster.js')},
         does: 'War Caster spells in Gambit\'s opportunity attack prompt.'},
+    // 1.7.9: v14 only (the v13 file just reports). Nix 2026-11-28: Bangiras's Polymorph did nothing on v14.
+    {id: 'polymorph', title: 'Polymorph', kind: 'world', file: fj('world/install-polymorph.js'), campaigns: [FJ, JTE], order: 16.5,
+        v14: {file: fj('world/v14/install-polymorph.js')},
+        does: 'v14: a failed Wisdom save on Polymorph opens the list of beasts (dnd5e Transform, by CR) and transforms the target; adds the Transform activity where the spell has none. v13: report only.'},
     {id: 'hold-spells', title: 'Hold Person / Monster saves', kind: 'world', file: fj('world/fix-hold-spells.js'), campaigns: [FJ], order: 17,
         actors: ['bangiras', 'vina'], allAtOnce: true,
         v14: {retired: 'Chris\'s Premades 2\'s Hold Person / Hold Monster paralyze and repeat the Wisdom save at the end of each turn with the spell\'s DC. Apply them in the Medkit (Vina\'s Hold Person). Bangiras\'s fixes keep his Hold Monster DC live.'},

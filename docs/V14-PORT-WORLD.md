@@ -13,6 +13,7 @@
 | Daylight / Dawn dispel | `world/v14/install-daylight-dispel.js` | roll / `itemRollFinished` 60 | Looks for magical-darkness Regions (`regionUtils.isMagicalDarkness`), level from `regionUtils.getActivity`. |
 | Lucky (2024) | `world/v14/install-lucky.js` | activity `activityRollFinished` 50; item `targetAttackRollConfig` 50 | New effect format; `workflow.tracker` unchanged. |
 | War Caster | `world/v14/install-war-caster.js` | (no macro) | Gambit flag only. Report reads activities. Notes when Eldritch Blast won't be offered. |
+| Polymorph (1.7.9) | `world/v14/install-polymorph.js` | (no macro) | Adds dnd5e's SRD Transform activity (beasts, CR, preset polymorph) where missing, makes it free, wires the Save's Midi triggered activity to it on failed saves. |
 | Diagnose opportunity attacks | `world/v14/diagnose-opportunity-attacks.js` | (read-only) | Regions only; CAT listed. |
  
 ## Retired on v14 (Chris's Premades 2 does it)

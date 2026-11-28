@@ -46,7 +46,7 @@ return await (async () => {
     for (const s of spends) await documentUtils.update(s.document, {'system.hd.spent': s.document.system.hd.spent + s.amount});
     if (USES_REACTION && inCombat) await actorUtils.setReactionUsed(actor);
  
-    const bloodRoll = await new Roll('1' + die).evaluate();
+    const bloodRoll = await nixRoll('1' + die, {actor, label: title + ': 1' + die});
     const newRoll = MidiQOL.addRollTo(roll, bloodRoll);
     newRoll.data = roll.data;
     await ChatMessage.create({speaker: ChatMessage.getSpeaker({actor}),

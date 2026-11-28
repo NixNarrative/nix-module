@@ -714,11 +714,22 @@ else {
     await setCat(mantleItem, ['Mantle of Flame start'], [entry('Mantle of Flame start', 'roll', 'itemRollFinished', 60, mantle)]);
     await dropOld(mantleItem, m => m.name === 'Mantle of Flame start');
     report.push('<li>Mantle of Flame starts and ends with Innate Sorcery (' + mantleItem.name + ').</li>');
-    // Note for Nix: the stored Innate Sorcery effect also adds +Cha to ALL ranged spell attack damage.
-    const innateFx = mantleItem.effects.find(e => /innate sorcery/i.test(e.name));
-    const rsak = (innateFx?.system?.changes ?? innateFx?.changes ?? []).find(c => c.key === 'system.bonuses.rsak.damage');
-    if (rsak) report.push('<li><b>Check:</b> the Innate Sorcery effect adds <code>' + rsak.value + '</code> to every ranged spell attack\'s damage. '
-        + 'Mantle of Flame already adds +Cha to fire damage on his turn, so Fire Bolt gets it twice. Remove that change if it isn\'t meant to be there.</li>');
+    // 1.7.9 (Nix 2026-11-28: Fire Bolt in the Mantle added Cha twice, 3d10 + 5 + 1 + 5): the Innate Sorcery effect also
+    // carried system.bonuses.rsak.damage = @abilities.cha.mod, on top of the Mantle's own +Cha to fire on his turn.
+    // Not part of Innate Sorcery; remove it from the item's effect and from an Innate Sorcery active on him now.
+    const stripped = [];
+    const strip = async (fx, where) => {
+        const src = fx.toObject();
+        const path = src.system?.changes ? 'system.changes' : 'changes';
+        const changes = foundry.utils.getProperty(src, path) ?? [];
+        const next = changes.filter(c => c.key !== 'system.bonuses.rsak.damage');
+        if (next.length === changes.length) return;
+        await fx.update({[path]: next});
+        stripped.push(where);
+    };
+    for (const fx of mantleItem.effects.filter(e => /innate sorcery/i.test(e.name))) await strip(fx, mantleItem.name);
+    for (const fx of actor.effects.filter(e => /innate sorcery/i.test(e.name) && !e.flags?.cat?.identifier)) await strip(fx, 'active on ' + actor.name);
+    if (stripped.length) report.push('<li><b>Innate Sorcery:</b> removed its +Cha to ranged spell attack damage (' + stripped.join(', ') + '). Mantle of Flame\'s +Cha to fire on his turn is the only one now.</li>');
 }
 const spark = actor.items.find(i => i.name.toLowerCase().trim() === 'phoenix spark');
 if (!spark) report.push('<li><b>Phoenix Spark</b> not found.</li>');
@@ -768,6 +779,35 @@ for (const spell of actor.items.filter(i => i.type === 'spell' && ['hold monster
     if (fixed.length) report.push('<li>Light/sight keys moved from ATL.* to token.*: ' + fixed.join(', ') + '.</li>');
 }
  
+// ---- 8b. Goggles of Night: darkvision through his senses (1.7.9) -----------------------------------
+// The Goggles carried Midi's sample item macro, which overwrites the token's sight on equip (saving the old sight in
+// flags.midi-qol.gogglesSave). That bypasses dnd5e's "Sync Senses to Token Vision" / Vision 5e, so the token used
+// its stored vision angle (a 135-degree cone). Now: a passive effect, darkvision +60 ft as a sense (60 ft if he has
+// none, +60 if he has some: the item's rule), and his tokens get back the vision the macro saved, at 360 degrees.
+{
+    const gog = actor.items.find(i => /goggles of night/i.test(i.name));
+    if (gog) {
+        const changesOf = e => { const s = e.toObject(); return (s.system?.changes ?? s.changes ?? []); };
+        const old = gog.effects.filter(e => !e.getFlag('world', 'nixGogglesSenses')
+            && changesOf(e).some(c => /^macro\.itemMacro|^(token|ATL)\.sight\.|^system\.attributes\.senses\.darkvision$/.test(String(c.key))));
+        for (const e of old) await e.delete();
+        const DV = {key: 'system.attributes.senses.ranges.darkvision', type: 'add', value: '60', priority: 20};
+        const mine = gog.effects.find(e => e.getFlag('world', 'nixGogglesSenses'));
+        const data = {name: gog.name, img: gog.img, transfer: true, disabled: false, flags: {world: {nixGogglesSenses: true}},
+            description: 'Darkvision 60 ft while worn (+60 ft if he already has darkvision).', system: {changes: [DV]}};
+        if (mine) await mine.update(data); else await gog.createEmbeddedDocuments('ActiveEffect', [data]);
+        const restored = [];
+        for (const scene of game.scenes) {
+            const ups = scene.tokens.filter(t => t.actorId === actor.id && t.getFlag('midi-qol', 'gogglesSave')).map(t => ({
+                _id: t.id, sight: {...(t.getFlag('midi-qol', 'gogglesSave')?.sight ?? {}), angle: 360}, 'flags.midi-qol.-=gogglesSave': null}));
+            if (ups.length) { await scene.updateEmbeddedDocuments('Token', ups); restored.push(scene.name + (ups.length > 1 ? ' x' + ups.length : '')); }
+        }
+        report.push('<li><b>Goggles of Night:</b> darkvision now comes from his senses (passive while equipped)'
+            + (old.length ? '; Midi\'s token-sight macro removed' : '')
+            + (restored.length ? '; token vision restored (360 degrees) on: ' + restored.join(', ') : '') + '.</li>');
+    }
+}
+
 // ---- 9. Leftover Heightened effects anywhere in the world -------------------------------
 {
     const all = new Set(game.actors.contents);

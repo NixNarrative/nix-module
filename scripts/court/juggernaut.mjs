@@ -30,6 +30,7 @@
 // =====================================================================
 import {MODULE_ID, TITLE} from '../constants.mjs';
 import {appliedDamages, cpr, damageOfType, fx, HOOKS, MODES, rolledDamages, teleport} from './engine.mjs';
+import {nixRoll} from '../roll-tool.mjs';
 
 export const FLAG = 'juggernaut';
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
@@ -337,7 +338,7 @@ export async function rollAura(actor, why) {
         await setAura(actor, plan.aura);
         return plan.aura;
     }
-    const roll = await new Roll(plan.formula).evaluate();
+    const roll = await nixRoll(plan.formula, {actor, label: actor.name + '\'s aura (' + why + '): ' + plan.formula});
     const n = auraForRoll(plan, roll.total);
     const a = auraOf(n);
     const map = plan.list.length < 3 ? ' (' + plan.list.length + ' auras still working: ' + mappingText(plan) + ')' : '';

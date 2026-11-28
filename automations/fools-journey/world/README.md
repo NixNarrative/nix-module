@@ -70,6 +70,7 @@ Every file is a Foundry **Script** macro or a CPR **Embedded Macro**:
 | earwyn/install-sunken-king-ring.js | Installer | Animated Spectral Tentacle: Slam, Grapple (Athletics contest, tie to target) |
 | world/install-life-bond.js | World | Steed shares spell healing within 5 ft |
 | world/install-war-caster.js | World | War Caster spells in Gambit's opportunity attack prompt (also Vina) |
+| world/install-polymorph.js | World | v13: report only. v14 copy: Polymorph's failed save opens the beast list (dnd5e Transform) |
  
 ### Vina (Cleric 12, Light)
 | File | Kind | What it does |

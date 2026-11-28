@@ -122,7 +122,7 @@ const rechargeScript = async () => {
     const item = workflow.item;
     const max = Number(item.system.uses?.max) || 8;
     const before = item.system.uses?.value ?? 0;
-    const gain = await new Roll('1d8').evaluate();
+    const gain = await nixRoll('1d8', {actor: workflow.actor, label: item.name + ' (charges): 1d8'});
     await gain.toMessage({speaker: ChatMessage.getSpeaker({actor: workflow.actor}), flavor: item.name + ': charges drawn from the storm'});
     const total = before + gain.total;
     if (total <= max) {
@@ -132,7 +132,7 @@ const rechargeScript = async () => {
         return;
     }
     await documentUtils.update(item, {'system.uses.spent': 0});
-    const risk = await new Roll('1d100').evaluate();
+    const risk = await nixRoll('1d100', {actor: workflow.actor, label: item.name + ' (overcharged, 1-20 destroys it): 1d100'});
     await risk.toMessage({speaker: ChatMessage.getSpeaker({actor: workflow.actor}), flavor: item.name + ': overcharged! (1-20 destroys it)'});
     await ChatMessage.create({speaker: ChatMessage.getSpeaker({actor: workflow.actor}),
         content: '<b>' + item.name + ':</b> the storm is too great (' + total + ' charges). '

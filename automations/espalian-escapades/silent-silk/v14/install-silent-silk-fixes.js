@@ -85,7 +85,7 @@ const knack = async () => {
     const what = skill ? (CONFIG.DND5E.skills[skill]?.label ?? skill) : 'tool';
     if (!await dialogUtils.confirm('Psi-Bolstered Knack', 'You failed a ' + what + ' check (' + r.total + ' vs DC ' + dc + '). Roll a Psionic Energy Die (' + die
         + ') and add it? It is only spent if you then succeed.', {userId})) return;
-    const extra = await new Roll(die).evaluate();
+    const extra = await nixRoll(die, {actor: me, label: 'Psi-Bolstered Knack: ' + die});
     await extra.toMessage({speaker: ChatMessage.getSpeaker({actor: me}), flavor: 'Psi-Bolstered Knack'});
     const out = MidiQOL.addRollTo(r, extra);
     out.data = r.data;
@@ -112,7 +112,7 @@ const whispers = async () => {
         if (spent > 0) await documentUtils.update(fresh, {'system.uses.spent': spent - 1});
         free = ' (first use since her long rest: no die spent)';
     }
-    const r = await new Roll(die).evaluate();
+    const r = await nixRoll(die, {actor: me, label: 'Psychic Whispers (hours): ' + die});
     await r.toMessage({speaker: ChatMessage.getSpeaker({actor: me}), flavor: 'Psychic Whispers: hours'});
     const n = Array.from(workflow.targets ?? []).map(t => t.document.name);
     await ChatMessage.create({speaker: ChatMessage.getSpeaker({actor: me}), content: '<b>Psychic Whispers:</b> ' + me.name + ' links minds with '
@@ -175,9 +175,11 @@ const robe = async () => {
     const saveAll = async v => { for (const p of peers) await documentUtils.setFlag(p, 'world', 'nixRobe', v); };
     let st = peers.map(p => p.flags?.world?.nixRobe).find(v => v?.patches);
     if (!st?.patches) {
-        const n = (await new Roll('4d4').evaluate()).total;
+        const n = (await nixRoll('4d4', {actor: me, label: item.name + ': extra patches (4d4)'})).total;
         const extra = [];
-        for (let i = 0; i < n; i++) { const r = (await new Roll('1d100').evaluate()).total; extra.push(TABLE.find(([hi]) => r <= hi)[1]); }
+        // 1.7.9: all the d100s in one window (Nix 2026-11-28).
+        const d100s = n ? await nixRolls(Array.from({length: n}, (_, i) => ({formula: '1d100', flavor: 'Patch ' + (i + 1)})), {actor: me, label: item.name + ': ' + n + ' patches (' + n + ' x 1d100)'}) : [];
+        for (const d of d100s) { const r = d.total; extra.push(TABLE.find(([hi]) => r <= hi)[1]); }
         st = {patches: BASE.flatMap(b => [b, b]).concat(extra)};
         await saveAll(st);
         await ChatMessage.create({whisper: ChatMessage.getWhisperRecipients('GM'), speaker: ChatMessage.getSpeaker({actor: me}),

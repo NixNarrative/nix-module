@@ -97,7 +97,7 @@ const riteCast = async () => {
         const props = new Set(weapon.system.properties ?? []);
         if (!props.has('mgc')) { props.add('mgc'); await documentUtils.update(weapon, {'system.properties': [...props]}); added.push(weapon.id); }
     }
-    const cost = await new Roll(die).evaluate();
+    const cost = await nixRoll(die, {actor: me, label: item.name + ' (the rite\'s toll): ' + die});
     await cost.toMessage({speaker: ChatMessage.getSpeaker({actor: me}), flavor: item.name + ': the rite takes its toll (necrotic, can\'t be reduced)'});
     await me.applyDamage(cost.total);
     await effectUtils.createEffects(me, [{
@@ -149,7 +149,7 @@ const curseCast = async () => {
     const amp = await dialogUtils.confirm(item.name, 'Amplify the curse? You take ' + die + ' necrotic damage (can\'t be reduced). It lasts 1 minute instead, and '
         + target.document.name + ' makes a DC ' + dc + ' Constitution save at the end of each of its turns to end it.', {userId});
     if (amp) {
-        const r = await new Roll(die).evaluate();
+        const r = await nixRoll(die, {actor: me, label: item.name + ' (Amplify): ' + die});
         await r.toMessage({speaker: ChatMessage.getSpeaker({actor: me}), flavor: item.name + ': Amplify (necrotic, can\'t be reduced)'});
         await me.applyDamage(r.total);
     }

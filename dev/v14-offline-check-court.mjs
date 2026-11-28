@@ -5,6 +5,7 @@
 // --dump <file>: the actors after the last run, as JSON.
 // --pre: installers run once first, same selection (e.g. the Illrigger engine before Dracula's boss kit).
 import fs from 'node:fs';
+import {bareRolls} from './bare-roll.mjs';
  
 const args = process.argv.slice(2);
 const opt = (k, d) => { const i = args.indexOf(k); if (i < 0) return d; const v = args[i + 1]; args.splice(i, 2); return v; };
@@ -225,6 +226,10 @@ g.Actor = {create: async d => { const a = makeActor(d); actors.set(a.id, a); ret
 g.Folder = {create: async d => ({id: randomID(), ...d})};
 game.folders = new Collection();
 g.Roll = class { constructor(f) { this.formula = f; } async evaluate({maximize} = {}) { const m = String(this.formula).match(/(\d+)d(\d+)\s*(?:\+\s*(\d+))?/); this.total = m ? (maximize ? +m[1] * +m[2] : +m[1]) + (+m[3] || 0) : Number(this.formula) || 0; return this; } };
+// 1.7.9: the Nix Fix roll tool (scripts/roll-tool.mjs) and CAT's manualRoll query, as globals the macros call.
+g.nixRolls = async (specs, o = {}) => { const out = []; for (const sp of specs) out.push(await new g.Roll(typeof sp === 'string' ? sp : sp.formula).evaluate()); return out; };
+g.nixRoll = async (formula, o = {}) => (await g.nixRolls([formula], o))[0];
+CONFIG.queries = {'cat.manualRoll': async () => []};
 const tokenFor = a => ({actor: a, document: {...a.prototypeToken, actor: a, name: a.name, uuid: 'Scene.x.Token.' + a.id, detectionModes: a.prototypeToken.detectionModes ?? []}, name: a.name, id: 'tok' + a.id});
 const canvasMock = {tokens: {controlled: selectedActors.map(tokenFor), placeables: [], get: () => null}, scene: null, ready: false};
  
@@ -244,6 +249,10 @@ const code = fs.readFileSync(installer, 'utf8');
 const AsyncFn = g.foundry.utils.AsyncFunction;
 try { new AsyncFn('canvas', code); } catch (e) { console.log('INSTALLER SYNTAX ERROR', e.message); process.exit(1); }
 for (const p of pre) { log.chat = []; await new AsyncFn('canvas', fs.readFileSync(p, 'utf8'))(canvasMock); if (!quiet) console.log('pre-ran', p); }
+// 1.7.9: macro texts already on the exports before this installer ran (the bare-roll check counts only what it wrote).
+const macrosBefore = new Set();
+for (const [, d] of docs()) for (const m of d.flags?.cat?.embeddedMacros ?? []) for (const x of m.macros ?? []) macrosBefore.add(x.macro);
+const staleBare = new Set();
 const counts = [];
 let threw = 0;
 for (let r = 0; r < runs; r++) {
@@ -305,6 +314,10 @@ for (const [where, d] of docs()) {
             const bare = stripComments(x.macro);
             for (const b of BANNED) if (b.test(bare)) { console.log('V13 HELPER', label, b); bad++; }
             for (const a of API_0_1_9(bare)) { console.log('CAT 0.1.9 API', label, a); bad++; }
+            for (const r of bareRolls(bare)) {
+                if (macrosBefore.has(x.macro)) { staleBare.add(label + ': new Roll(' + r.formula + ')'); continue; }
+                console.log('BARE ROLL (use nixRoll)', label, 'new Roll(' + r.formula + ')'); bad++;
+            }
             if (!/^\s*(\/\/[^\n]*\n\s*)*return await \(/.test(x.macro) && !/\nreturn await \(/.test(x.macro)) { console.log('NOT WRAPPED', label); bad++; }
             if (!quiet && !seen.has(label)) { seen.add(label); console.log('  ok', label, 'p' + x.priority); }
         }
@@ -318,6 +331,10 @@ for (const [where, d] of docs()) {
 }
 for (const b of BANNED) if (b.test(stripComments(code))) console.log('V13 HELPER in installer body', b);
 for (const a of API_0_1_9(stripComments(code))) console.log('CAT 0.1.9 API in installer body:', a);
+// 1.7.9: bare dice rolls in a v14 installer's own code (v13 installers keep theirs).
+if (/[\\/]v14[\\/]/.test(installer)) for (const r of bareRolls(stripComments(code))) { console.log('BARE ROLL in installer body (use nixRoll), line ' + r.line + ': new Roll(' + r.formula + ')'); bad++; }
+if (staleBare.size) console.log('\n(info, not counted) bare rolls in macros already on the exports, not written by this installer (re-apply their own installer):\n'
+    + [...staleBare].map(x => '   - ' + x).join('\n'));
 console.log('\nmacros per run:', counts.join(' -> '), counts.every(c => c === counts[0]) ? '(stable)' : '(CHANGED: stacking?)');
 console.log('compiled', total, 'macros,', bad, 'problems;', log.warnings.length ? [...new Set(log.warnings)].slice(0, 5).join('; ') : 'no v13 effect.changes reads');
 console.log('\nCHAT (last run):');

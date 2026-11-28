@@ -124,7 +124,7 @@ const lifeGiving = async () => {
     const tdoc = pick?.[0]?.document ?? pick?.[0];
     const target = tdoc?.object;
     if (!target?.actor) return;
-    const roll = await new Roll(dice + 'd6').evaluate();
+    const roll = await nixRoll(dice + 'd6', {actor: me, label: 'Life-Giving Force: ' + dice + 'd6'});
     await roll.toMessage({speaker: ChatMessage.getSpeaker({actor: me}), flavor: 'Life-Giving Force: temporary hit points for ' + target.document.name});
     const cur = target.actor.system.attributes.hp.temp ?? 0;
     if (roll.total > cur) await documentUtils.update(target.actor, {'system.attributes.hp.temp': roll.total});
@@ -525,6 +525,29 @@ if (hold) {
     report.push('<li>Hold Person: ' + (premadeOn(hold) === 'cpr2' ? 'Chris\'s Premades 2 handles the repeat save.' : '<b>apply Chris\'s Premades 2\'s Hold Person in the Medkit</b> (repeat save at the end of each turn). The old v13 macro was removed.') + '</li>');
 }
  
+// ---- 7b. Belt of Dwarvenkind: darkvision through his senses (1.7.9) --------------------------------
+// v14 effect had token.sight.* changes (DAE's ATL migration) that rewrite the token's vision directly, and the old
+// system.attributes.senses.darkvision key, which dnd5e 6 ignores. Writing the token's sight bypasses dnd5e's
+// "Sync Senses to Token Vision" / Vision 5e, so his token used its stored vision angle (a 135-degree cone) while the
+// belt was on. Now: the belt's sight keys are removed and nothing replaces them (Nix 2026-11-28: his Devil's Sight,
+// 120 ft through Vision 5e, already beats the belt's 60 ft darkvision). The belt's other changes stay.
+{
+    const belt = actor.items.find(i => /belt of dwarvenkind/i.test(i.name));
+    const sightish = c => /^(token|ATL)\.sight\./.test(String(c.key)) || String(c.key) === 'system.attributes.senses.darkvision';
+    const done = [];
+    for (const e of belt?.effects ?? []) {
+        const src = e.toObject();
+        const path = src.system?.changes ? 'system.changes' : 'changes';
+        const changes = foundry.utils.getProperty(src, path) ?? [];
+        if (!changes.some(sightish)) continue;
+        const next = changes.filter(c => !sightish(c));
+        await e.update({[path]: next});
+        done.push(e.name);
+    }
+    if (done.length) report.push('<li><b>Belt of Dwarvenkind:</b> its token vision overrides are gone (vision back to 360 with the belt on; his Devil\'s Sight 120 ft covers the dark).</li>');
+    else if (belt) report.push('<li>Belt of Dwarvenkind: no token vision overrides (already fixed).</li>');
+}
+
 // ---- 8. What's left --------------------------------------------------------------------------------------
 {
     const later = [];

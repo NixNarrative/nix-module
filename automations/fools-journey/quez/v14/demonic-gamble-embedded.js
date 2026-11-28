@@ -114,12 +114,12 @@ return await (async () => {
         if (workflow.hitTargets?.size && !workflow.isFumble) for (const t of workflow.hitTargets) playAnim('hit', t, g.anim);
         if (workflow.isFumble) {
             playAnim('backfire', workflow.token, g.anim);
-            const roll = await new Roll(g.dice + 'd6').evaluate();
+            const roll = await nixRoll(g.dice + 'd6', {actor: a, label: 'Demonic Gamble (backfire, ' + label + '): ' + g.dice + 'd6'});
             await roll.toMessage({speaker, flavor: 'Demonic Gamble: the gamble backfires! (' + label + ')'});
             if (workflow.token) await workflowUtils.applyDamage([workflow.token.document], roll.total, g.damageType);
         } else if (workflow.isCritical) {
             playAnim('crit', workflow.token, g.anim);
-            const roll = await new Roll(g.dice + 'd6').evaluate();
+            const roll = await nixRoll(g.dice + 'd6', {actor: a, label: 'Demonic Gamble (temporary HP): ' + g.dice + 'd6'});
             await roll.toMessage({speaker, flavor: 'Demonic Gamble: the demon pays out! (Temporary HP)'});
             const cur = a.system.attributes.hp.temp ?? 0;
             if (roll.total > cur) await documentUtils.update(a, {'system.attributes.hp.temp': roll.total});

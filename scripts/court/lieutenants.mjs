@@ -25,6 +25,7 @@ import {MODULE_ID, TITLE} from '../constants.mjs';
 import {biItem, cfgOf, executeRow, inReach, isActiveGM, living, placeSeal, sealsOf, sealsOn, tokenOf} from './illrigger.mjs';
 import {sealRange} from './illrigger-range.mjs';
 import {cpr, creatureTypeOf, fxAll, isCat, MODES, HOOKS} from './engine.mjs';
+import {nixRoll} from '../roll-tool.mjs';
 
 export const FLAG = 'court';
 const CHANNEL = 'module.' + MODULE_ID;
@@ -379,13 +380,13 @@ async function haemal(sa, s, victim, why) {
     const pick = await ask('Haemal Exchange (' + sa.name + ')', why + ' Burn one of ' + sa.name + '\'s seals on ' + victim.document.name
         + ' (reaction): it subtracts 1d8, and an ally within 30 ft adds 1d8 to its next attack roll or saving throw.', buttons);
     if (!pick) return 0;
-    const roll = await new Roll('1d8').evaluate();
+    const roll = await nixRoll('1d8', {actor: sa, label: 'Haemal Exchange (' + victim.document.name + ' subtracts): 1d8'});
     await roll.toMessage({speaker: ChatMessage.getSpeaker({actor: sa}), flavor: 'Haemal Exchange: ' + victim.document.name + ' subtracts'});
     await gm('reaction', {actor: sa.uuid});
     await gm(ltOf(sa)?.haemalDamage === false ? 'removeSeals' : 'burn', {owner: sa.uuid, token: tokUuid(victim), n: 1, type: 'necrotic'});
     const ally = pick !== 'none' ? canvas.tokens.get(pick) : null;
     if (ally?.actor) {
-        const r2 = await new Roll('1d8').evaluate();
+        const r2 = await nixRoll('1d8', {actor: sa, label: 'Haemal Exchange (' + ally.document.name + ' adds): 1d8'});
         await addEffect(ally.actor, {name: 'Haemal Exchange (+' + r2.total + ')', img: 'icons/magic/life/heart-glowing-red.webp', transfer: false, duration: {seconds: 600},
             description: '+' + r2.total + ' to the next attack roll or saving throw.',
             changes: ['mwak', 'rwak', 'msak', 'rsak'].map(k => ({key: 'system.bonuses.' + k + '.attack', mode: ADD(), value: '+' + r2.total, priority: 20}))
@@ -519,9 +520,9 @@ async function spellbreaker(wf) {
         await gm('reaction', {actor: va.uuid});
         await gm('removeSeals', {owner: va.uuid, token: tokUuid(wf.token), n: count});
         const level = 2 + count, lvlT = castLevelOf(wf);
-        const vr = await new Roll('1d20 + ' + chaMod(va) + ' + ' + level).evaluate();
+        const vr = await nixRoll('1d20 + ' + chaMod(va) + ' + ' + level, {actor: va, label: 'Spellbreaker (Spell Duel, ' + va.name + '): 1d20 + ' + chaMod(va) + ' + ' + level});
         await vr.toMessage({speaker: ChatMessage.getSpeaker({actor: va}), flavor: 'Spellbreaker (Spell Duel): d20 + Cha ' + chaMod(va) + ' + level ' + level});
-        const cr = await new Roll('1d20 + ' + spellMod(wf.actor) + ' + ' + lvlT).evaluate();
+        const cr = await nixRoll('1d20 + ' + spellMod(wf.actor) + ' + ' + lvlT, {actor: wf.actor, label: wf.item.name + ' (Spell Duel, ' + wf.actor.name + '): 1d20 + ' + spellMod(wf.actor) + ' + ' + lvlT});
         await cr.toMessage({speaker: ChatMessage.getSpeaker({actor: wf.actor}), flavor: wf.item.name + ' (Spell Duel): d20 + spellcasting ' + spellMod(wf.actor) + ' + spell level ' + lvlT});
         const nat20 = vr.dice?.[0]?.total === 20;
         if (vr.total < cr.total && !nat20) { await say(wf.actor, '<b>Spell Duel:</b> ' + esc(wf.actor.name) + ' wins (' + vr.total + ' vs ' + cr.total + '). ' + esc(wf.item.name) + ' goes off!'); continue; }

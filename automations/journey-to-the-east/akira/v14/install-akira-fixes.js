@@ -166,7 +166,7 @@ const ciDefense = async () => {
     const yes = await dialogUtils.confirm('Combat Inspiration', (workflow.token?.document.name ?? 'The') + '\'s attack (' + total
         + ') is about to hit you (AC ' + ac + '). Roll your Bardic Inspiration (' + formula + ') and add it to your AC?', {userId});
     if (!yes) return;
-    const roll = await new Roll(formula).evaluate();
+    const roll = await nixRoll(formula, {actor: me, label: 'Combat Inspiration: ' + formula});
     await roll.toMessage({speaker: ChatMessage.getSpeaker({actor: me}), flavor: 'Combat Inspiration: +' + roll.total + ' AC against this attack'});
     await effectUtils.createEffects(me, [{name: 'Combat Inspiration: Defense', img: effect.img, origin: effect.origin, duration: {value: 1, units: 'rounds'},
         system: {changes: [{key: 'system.attributes.ac.bonus', type: 'add', value: '+' + roll.total, priority: 20}]},

@@ -35,6 +35,10 @@ import * as illriggerFeatures from './court/illrigger-features.mjs';
 import {registerSunlight} from './sunlight.mjs';
 import {registerDispelMagic} from './dispel-magic.mjs';
 import {registerVampireWeakness} from './vampire-weakness.mjs';
+import {registerRollTool} from './roll-tool.mjs';
+
+// 1.7.9: nixRoll / nixRolls on globalThis from load, for embedded macros (the API copy is added at init).
+registerRollTool();
  
 let panel;
 const open = () => (panel ??= new NixPanel()).render({force: true});
@@ -65,6 +69,7 @@ Hooks.once('init', () => {
         restorePlayerSettings, playerSettingsReport, clearPlayerSettings,
         registry: {CAMPAIGNS, CHARACTERS, ENTRIES, entriesFor}
     };
+    registerRollTool(game.modules.get(MODULE_ID).api);
 });
  
 // A button in the Settings sidebar for the GM.

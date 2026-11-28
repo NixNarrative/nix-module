@@ -6,11 +6,18 @@
 //  separate beam attack activity (the Chris's Premades shape, v1 or v2):
 //  writes the one-window-per-beam script as roll / itemRollFinished / 10.
 //  On v14 our macro fires the beams itself. Chris's Premades 2's Eldritch Blast
-//  only carries a generic "one workflow per target" macro (multiSingleTarget);
-//  ours runs first and clears the targets, so that one has nothing left to do.
+//  carries a generic "one workflow per target" macro (multiSingleTarget, its own
+//  "How many?" beam window). 1.7.9: clearing the targets didn't stop it under CAT
+//  (Earwyn got both windows, Nix 2026-11-27), so this installer now takes that
+//  macro off the spell (re-applying Eldritch Blast in the Medkit brings it back:
+//  run this again after).
 //  Agonizing Blast, the Eldritch Bident and Spell Sniper hook into each beam's
 //  own workflow (installed by Nethtari's fixes).
 //  Lucky (2024) on a target is asked before the dice windows (see the Lucky block).
+//  1.7.9: with CAT Manual Rolls on for the caster, our beam windows stand down and
+//  CAT asks each beam's attack and damage itself (two prompts per beam; Nix 2026-11-28).
+//  Also clears a beam listed in flags.dnd5e.riders.activity (dnd5e treats a rider as
+//  hidden and refuses to use it: Nethtari's "Using this activity isn't currently possible").
 //  Removes the inert v13 copy (flags.chris-premades).
 // =====================================================================
 const ENTRY = 'Nix Eldritch Blast beams';
@@ -116,6 +123,30 @@ const beams = async () => {
             content: '<b>' + lucky.name + ':</b> ' + ta.name + ' spends a Luck Point. That beam of ' + me.name + '\'s ' + spell.name + ' has Disadvantage.'});
     }
     globalThis.nixLuckyPending = Object.keys(luckyQueues).length ? {attacker: me.uuid, queues: luckyQueues} : null;
+    // ---- CAT Manual Rolls: let CAT ask (attack prompt + damage prompt per beam) ----------
+    // Our pre-rolled window has no actor or workflow, so CAT would roll it digitally and then
+    // ask the damage again in its own window. With CAT's roll prompts on, just fire the beams.
+    const catManual = (() => {
+        try {
+            if (!game.modules.get('cat')?.active || !game.settings.get('cat', 'manualRollsEnabled')) return false;
+            const resolver = CONFIG.Dice.fulfillment.methods.cat?.resolver;
+            return resolver?.shouldForce ? !!resolver.shouldForce(me) : true;
+        } catch { return false; }
+    })();
+    if (catManual) {
+        try {
+            for (let i = 0; i < plan.length; i++) {
+                const t = plan[i];
+                if (!t.actor || ((t.actor.system.attributes?.hp?.value ?? 1) <= 0 && plan.length > 1)) { luckyQueues[t.actor?.uuid]?.shift(); continue; }   // already down
+                await workflowUtils.syntheticActivityRoll(beam, [t.document ?? t], {options: {workflowOptions: {targetConfirmation: 'none'}, nixBeam: i}});
+            }
+        } finally {
+            workflow.targets = new Set();                                // Chris's Premades 2's splitter stands down
+            globalThis.nixLuckyPending = null;
+        }
+        return;
+    }
+
     const prerolls = await Promise.all(plan.map((t, i) => {
         const r = new Roll((twoD20[i] ? '2d20' : '1d20') + ' + 1d' + dmgFaces);
         Object.defineProperty(r, 'formula', {value: header(t, twoD20[i]), configurable: true});
@@ -174,7 +205,7 @@ const beams = async () => {
 };
  
 const MACRO = '// =====================================================================\n'
-    + '//  ELDRITCH BLAST: one window per beam (Nix Fix, Foundry v14 / CAT)\n'
+    + '//  ELDRITCH BLAST: one window per beam, or CAT\'s prompts with CAT Manual Rolls (Nix Fix, Foundry v14 / CAT)\n'
     + '//  roll / itemRollFinished / 10. Written by install-eldritch-blast.js (v14).\n'
     + '// =====================================================================\n'
     + 'return await (' + beams.toString() + ')();\n';
@@ -191,13 +222,26 @@ for (const {actor, where} of actors.values()) {
         const list = foundry.utils.deepClone(item.flags?.cat?.embeddedMacros ?? []).filter(m => m.name !== ENTRY);
         list.push({name: ENTRY, event: 'roll', pass: 'itemRollFinished', macros: [{priority: 10, macro: MACRO}]});
         const updates = {'flags.cat.embeddedMacros': list};
+        // 1.7.9: Chris's Premades 2's own beam splitter off (one beam window, ours).
+        const roll = item.flags?.cat?.macros?.roll;
+        const isSplitter = m => m?.source === 'chris-premades' && m?.identifier === 'multiSingleTarget';
+        const splitterOff = Array.isArray(roll) && roll.some(isSplitter);
+        if (splitterOff) updates['flags.cat.macros.roll'] = roll.filter(m => !isSplitter(m));
+        // 1.7.9: a beam listed as a dnd5e rider is hidden and can't be used (Nethtari, v14).
+        const beamIds = acts.filter(a => a.type === 'attack').map(a => a.id);
+        const riderList = item.flags?.dnd5e?.riders?.activity;
+        const riderFix = Array.isArray(riderList) && riderList.some(id => beamIds.includes(id));
+        if (riderFix) {
+            updates['flags.dnd5e.riders.activity'] = riderList.filter(id => !beamIds.includes(id));
+            for (const id of beamIds) updates['system.activities.' + id + '.flags.cat.hidden'] = true;   // still off the sheet, the CAT way
+        }
         const old = item.flags?.['chris-premades']?.embeddedMacros ?? [];
         if (old.some(m => m.name === ENTRY)) updates['flags.chris-premades.embeddedMacros'] = old.filter(m => m.name !== ENTRY);
         if (item.getFlag('world', 'nixEbCprInfo')) updates['flags.world.-=nixEbCprInfo'] = null;
         await item.update(updates);
         const cpr2 = item.flags?.cat?.automation?.source === 'chris-premades';
         const cpr1 = !!item.flags?.['chris-premades']?.info?.identifier;
-        done.push(actor.name + ' (' + where + ')' + (cpr2 ? '' : cpr1 ? ': still the Chris\'s Premades 1 version (works, but re-applying it in the Medkit wipes this; run this again after)' : ''));
+        done.push(actor.name + ' (' + where + ')' + (splitterOff ? ' (Chris\'s Premades 2\'s "How many?" beam window switched off)' : '') + (riderFix ? ' (beam was a dnd5e rider, so it couldn\'t be used: fixed)' : '') + (cpr2 ? '' : cpr1 ? ': still the Chris\'s Premades 1 version (works, but re-applying it in the Medkit wipes this; run this again after)' : ''));
     }
 }
 await ChatMessage.create({whisper: [game.user.id], content: '<b>Eldritch Blast beam windows (v14) installed on:</b><br>' + (done.join('<br>') || '<i>none</i>')
