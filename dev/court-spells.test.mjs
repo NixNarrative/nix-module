@@ -198,6 +198,35 @@ assert.ok(aura2, 'aura again');
 calls.length = 0;
 await onPre({id: 'h2', actor: hero, item: {name: 'Bane', type: 'spell'}, activity: {type: 'save'}});
 assert.ok(calls.some(c => c[0] === 'damageRoll' && c[2] === '2d8'), 'a spell: 2d8 necrotic');
+// 1.8.0: through dnd5e.preRollDamageV2 the d8 joins the weapon's own damage roll (manual dice ask for it), no bonusDamage.
+{
+    const prevWeapon = weaponWorkflow;
+    let cfg;
+    weaponWorkflow = async (item, targets) => {
+        const wf = {id: 'vbw2', actor: zad, item, activity: {type: 'attack'}, hitTargets: new Set(targets), targets: new Set(targets), d20AttackRoll: 10, workflowOptions: {}};
+        cfg = {subject: {type: 'attack', item, actor: zad}, workflow: wf, rolls: [{parts: ['1d8 + 6'], options: {}}]};
+        all('dnd5e.preRollDamageV2', cfg);
+        wf.damageRolls = [{options: cfg.rolls[0].options}];
+        await onDamage(wf);
+        await onFinished(wf);
+    };
+    for (const e of hero.effects.filter(x => x.flags?.['nix-module']?.vengefulBlade)) hero.effects.splice(hero.effects.indexOf(e), 1);
+    calls.length = 0;
+    await onFinished({actor: zad, item: vb, activity: {flags: {'nix-module': {court: 'vengefulBlade'}}}, targets: new Set([hero.token.object])});
+    await sleep(450);
+    assert.deepEqual(cfg.rolls[0].parts, ['1d8 + 6', '1d8[necrotic]'], 'd8 folded into the weapon damage roll');
+    assert.ok(!calls.some(c => c[0] === 'bonusDamage'), 'no second (digital) damage roll');
+    // A miss: nothing added.
+    weaponWorkflow = async (item) => {
+        const wf = {id: 'vbw3', actor: zad, item, activity: {type: 'attack'}, hitTargets: new Set(), targets: new Set(), workflowOptions: {}};
+        cfg = {subject: {type: 'attack', item, actor: zad}, workflow: wf, rolls: [{parts: ['1d8 + 6'], options: {}}]};
+        all('dnd5e.preRollDamageV2', cfg);
+    };
+    await onFinished({actor: zad, item: vb, activity: {flags: {'nix-module': {court: 'vengefulBlade'}}}, targets: new Set([hero.token.object])});
+    await sleep(450);
+    assert.deepEqual(cfg.rolls[0].parts, ['1d8 + 6'], 'miss: nothing added');
+    weaponWorkflow = prevWeapon;
+}
 assert.ok(!hero.effects.includes(aura2));
 
 // ======================================================= Hell's Lash

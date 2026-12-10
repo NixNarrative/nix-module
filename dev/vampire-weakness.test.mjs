@@ -46,6 +46,65 @@ assert.equal(S.sensitivityOf({items: [{name: 'Vampiric Bite', system: {}}]}), nu
 assert.equal(V.weaknessOf({items: [{name: 'Vampiric Bite'}, vwItem]}), vwItem);
 assert.equal(V.weaknessOf({items: [{name: 'Vampiric Bite'}]}), null);
 
+// ---- 1.8.0: Sunlight Hypersensitivity (Vampire Nightbringer): the disadvantages, every check, and its own damage
+const hsText = '<p><b>Sunlight Hypersensitivity.</b> The vampire takes 10 Radiant damage if it starts its turn in sunlight. While in sunlight, it has Disadvantage on attack rolls and ability checks.</p>';
+const flat = bonus => ({type: 'damage', name: 'Midi Damage', damage: {parts: [{number: null, denomination: null, bonus, types: new Set(['radiant']), custom: {enabled: false, formula: ''}}]}});
+const hsItem = (text = hsText, act = null) => ({name: 'Sunlight Hypersensitivity', uuid: 'I.hs', system: {description: {value: text}, activities: act ? new Map([['a', act]]) : {}}});
+s = S.sensitivityOf({items: [hsItem()]});
+assert.equal(s.hyper, true); assert.equal(s.vampire, false); assert.equal(s.allChecks, true); assert.equal(s.targetToo, false);
+assert.equal(S.checkEffect(s, 'Daylight').name, 'In sunlight (Sunlight Hypersensitivity)');
+assert.equal(S.checkEffect(s, 'Daylight').changes[0].key, 'flags.midi-qol.disadvantage.check.all');
+assert.equal(S.sensitivityOf({items: [hsItem('')]}).allChecks, true, 'no text: still every check');
+assert.equal(S.hypersensitivityDamage(hsItem(hsText, flat('10'))), 10, 'its Midi Damage activity');
+assert.equal(S.hypersensitivityDamage(hsItem('', flat('5'))), 5, 'activity only');
+assert.equal(S.hypersensitivityDamage(hsItem(hsText)), 10, 'text only');
+assert.equal(S.hypersensitivityDamage(hsItem('The vampire takes 20 radiant damage when it starts its turn in sunlight.')), 20, '2014 vampire');
+assert.equal(S.hypersensitivityDamage(hsItem('takes [[/damage 10 type=radiant]] damage')), 10, 'enricher');
+assert.equal(S.hypersensitivityDamage(hsItem('')), null, 'no number stated: no guess');
+assert.equal(V.sunDamageOf({items: [hsItem(hsText, flat('10'))]}).dmg.value, 10);
+assert.equal(V.sunDamageOf({items: [hsItem(), vwItem]}).dmg.value, 20, 'both features: Vampire Weakness only, once');
+assert.equal(V.sunDamageOf({items: [{name: 'Sunlight Sensitivity', system: {description: {value: 'disadvantage'}}}]}), null, 'Sunlight Sensitivity deals no damage');
+assert.equal(V.weaknessOf({items: [hsItem()]}), null, 'no running water damage');
+assert.equal(S.sunlightSpell({type: 'spell', name: 'Ward', system: {description: {value: 'Creatures with Sunlight Hypersensitivity hate it.'}, duration: {units: 'hour'}}}), null);
+// The turn itself, through the hook: in a Region named Sunlight, 10 to the Nightbringer; outside, nothing.
+{
+    const hooks = {};
+    globalThis.Hooks = {on: (n, f) => { hooks[n] = f; }};
+    V.registerVampireWeakness();
+    const scene = {id: 's', tokens: [], templates: {contents: []}, regions: {contents: [{name: 'Sunlight', flags: {}, shapes: [{type: 'circle', x: 0, y: 0, radius: 500}]}]}};
+    globalThis.canvas = {scene, dimensions: {size: 100, distance: 5}};
+    for (const [x, items, want] of [[100, [hsItem(hsText, flat('10'))], 10], [2000, [hsItem(hsText, flat('10'))], 0], [100, [vwItem], 20], [100, [{name: 'Sunlight Sensitivity', system: {}}], 0]]) {
+        const hit = [], actor = {name: 'Nightbringer', items, system: {attributes: {hp: {value: 50, temp: 0}}}, applyDamage: async d => hit.push(d[0])};
+        const doc = {documentName: 'Token', x, y: 0, width: 1, height: 1, parent: scene};
+        doc.object = {name: 'Nightbringer', document: doc};
+        await hooks.updateCombat({started: true, scene, previous: {round: 1, turn: 0, combatantId: 'p'}, current: {round: 1, turn: 1}, combatants: new Map(), combatant: {actor, token: doc}}, {turn: 1});
+        assert.equal(hit.reduce((n, d) => n + d.value, 0), want, items[0].name + ' at ' + x);
+        assert.ok(hit.length <= 1);
+    }
+}
+// Attack rolls: disadvantage while in sunlight, through the Midi hook.
+{
+    const hooks = {};
+    globalThis.Hooks = {on: (n, f) => { hooks[n] = f; }};
+    globalThis.MidiQOL = {};
+    globalThis.setTimeout = () => 0;
+    S.registerSunlight();
+    for (const [x, name, want] of [[100, 'Sunlight Hypersensitivity', 1], [100, 'Sunlight Sensitivity', 1], [2000, 'Sunlight Hypersensitivity', 0], [100, 'Pack Tactics', 0]]) {
+        const got = [];
+        await hooks['midi-qol.preAttackRollConfig']({actor: {items: [{name, system: {}}]}, token: {document: {x, y: 0, width: 1, height: 1}}, targets: new Set(), tracker: {disadvantage: {add: (k, l) => got.push(l)}}});
+        assert.equal(got.length, want, name + ' at ' + x);
+        if (want) assert.equal(got[0], name + ' (in sunlight)');
+    }
+    // The GM's sync: the Nightbringer and the drow that walked in get the check effect, the ghoul doesn't.
+    const made = [];
+    const tok = (name, x) => ({name, document: {x, y: 0, width: 1, height: 1}, actor: {uuid: name + x, items: [{name, system: {}}], effects: [], createEmbeddedDocuments: async (t, d) => made.push(d[0].name)}});
+    globalThis.canvas.tokens = {placeables: [tok('Sunlight Hypersensitivity', 100), tok('Sunlight Sensitivity', 100), tok('Pack Tactics', 100), tok('Sunlight Hypersensitivity', 2000)]};
+    let fire; globalThis.clearTimeout = () => {}; globalThis.setTimeout = f => { fire = f; return 1; };
+    S.refresh(); fire();
+    await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r));
+    assert.deepEqual(made, ['In sunlight (Sunlight Hypersensitivity)', 'In sunlight (Sunlight Sensitivity)']);
+}
+
 // ---- real sunlight Regions
 assert.equal(S.isSunlightRegionName('Sunlight'), true);
 assert.equal(S.isSunlightRegionName('Daylight (outside)'), true);

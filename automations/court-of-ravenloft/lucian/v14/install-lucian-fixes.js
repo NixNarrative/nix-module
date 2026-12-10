@@ -106,8 +106,25 @@ async function fixOne(actor) {
                     await f.update({'flags.cat.macros.roll': roll.filter(m => !isCrusherMacro(m))});
                     off = true;
                 }
+                // 1.8.0 (Nix 2026-12-10): Grappler's Punch and Grab is in CAT's Optional Bonus window on every unarmed hit
+                // (Chris's Premades 2's generic attackRider macro on the activity); ticking it only spends the use. The grapple
+                // is in the after-hit popup, so the attackRider ref comes off; its "grapple" macro stays (the popup rolls the
+                // activity). Runtime brawl.mjs takes it off again if a Medkit apply brings it back.
+                let pgOff = false, pgFound = false;
+                if (id === 'grappler') {
+                    const isRider = m => m?.source === 'chris-premades' && m?.identifier === 'attackRider';
+                    const acts = f.system.activities?.contents ?? Object.values(f.system.activities ?? {});
+                    const pgs = acts.filter(a => a?.midiProperties?.identifier === 'punch-and-grab' || a?.identifier === 'punch-and-grab' || /punch and grab/i.test(a?.name ?? ''));
+                    pgFound = pgs.length > 0;
+                    const upd = {};
+                    for (const a of pgs) {
+                        const r = a.flags?.cat?.macros?.roll;
+                        if (Array.isArray(r) && r.some(isRider)) upd['system.activities.' + a.id + '.flags.cat.macros.roll'] = r.filter(m => !isRider(m));
+                    }
+                    if (Object.keys(upd).length) { await f.update(upd); pgOff = true; }
+                }
                 const fromCpr = off || cprRuns(f);
-                const hasAct = idf => !!f.system.activities?.find?.(a => a.identifier === idf);
+                const hasAct = idf => !!f.system.activities?.find?.(a => a.identifier === idf || a.midiProperties?.identifier === idf);
                 brawl = true;
                 lines.push(n + ': ' + ({
                     crusher: 'move 5 ft (you place it, once per turn) in the one after-hit popup; a critical hit gives attacks against the target advantage until his next turn, automatically'
@@ -116,13 +133,14 @@ async function fixOne(actor) {
                         + '; advantage against the creature he grapples: ' + (fromCpr ? 'Chris\'s Premades 2.' : '<b>not automated</b>.'),
                     tavernBrawler: 'push 5 ft (once per turn) in the one after-hit popup; rerolling 1s: ' + (fromCpr ? 'Chris\'s Premades 2.' : 'the sheet\'s own Enhanced Unarmed Strike.')
                 })[id] + (off ? ' (Chris\'s Premades 2\'s "move the target?" prompt switched off)' : '')
+                    + (pgFound ? ' Punch and Grab is out of the Optional Bonus damage window' + (pgOff ? ' (taken out now)' : ' (already out)') + '; the grapple is in the after-hit popup.' : '')
                     + (fromCpr ? '' : ' <i>Apply it in the Medkit (Chris\'s Premades 2), then re-run these fixes.</i>'));
             } else if (/^mage slayer\b/i.test(n)) {
                 lines.push(n + ': built in (see Mage Slayer below).');
             } else lines.push(n + ': ' + (cprRuns(f) ? 'Chris\'s Premades 2 runs it.' : 'sheet only (no automation needed or none built).'));
         }
         await actor.update({['flags.' + MOD + '.brawl']: brawl});
-        if (brawl) lines.push('<b>One popup per hit:</b> push (Tavern Brawler or Crusher) <i>or</i> grapple (Grappler), shown in the Baleful Interdict window when that opens too. Re-applying Crusher in the Medkit brings its own prompt back: re-run these fixes after.');
+        if (brawl) lines.push('<b>One popup per hit:</b> push (Tavern Brawler or Crusher) <i>or</i> grapple (Grappler), shown in the Baleful Interdict window when that opens too. Re-applying Crusher or Grappler in the Medkit brings their prompts back (Crusher\'s "move the target?", Grappler\'s Punch and Grab in the Optional Bonus window): re-run these fixes after.');
         report.push('Feats: ' + (lines.length ? '<ul><li>' + lines.join('</li><li>') + '</li></ul>' : 'none on the sheet.'));
     }
 
@@ -294,6 +312,40 @@ async function fixOne(actor) {
             added.push(it.name);
         }
         if (added.length) report.push('<b>New button</b> (the item had no activity): ' + added.join(', ') + '.');
+
+        // ---- 1.8.0 (Nix 2026-12-10, Sydmore / Valintina / Lucian): one button per boon. D&D Beyond copied every
+        // boon he picked onto each "Interdict Boons: X" item (Valintina's Conflagrant Channel: an unnamed "Use",
+        // Dis's Onslaught, Bedevil, Conflagrant Channel), where Dayus has one. Each keeps one activity: the one Nix
+        // Fix's runtime picks (CAT / Chris's Premades / Nix Fix macros, then the one named for the boon, then an
+        // unnamed one). Removed: activities named after ANOTHER of his boons, and a spare unnamed duplicate.
+        // Anything else (an option's own second button, e.g. Acheron's Chain Pull / Grapple) is left alone.
+        {
+            const boonOpt = n => optName(String(n ?? '').replace(/^interdict boons:\s*/i, '')).toLowerCase();
+            const boonItems = actor.items.filter(i => /^interdict boons:\s*\S/i.test(i.name));
+            const others = new Set(boonItems.map(i => boonOpt(i.name)));
+            const hasMacro = a => !!a?.flags?.[MOD] && Object.keys(a.flags[MOD]).length > 0
+                || Object.values(a?.flags?.cat?.macros ?? {}).some(l => Array.isArray(l) && l.length)
+                || Object.values(a?.flags?.['chris-premades']?.macros ?? {}).some(l => Array.isArray(l) && l.length);
+            const trimmed = [];
+            for (const it of boonItems) {
+                const list = acts(it);
+                if (list.length < 2) continue;
+                const own = boonOpt(it.name);
+                const nameOf = a => String(a.name ?? '').trim();
+                const isOwn = a => !!nameOf(a) && boonOpt(nameOf(a)) === own;
+                const foreign = a => !!nameOf(a) && !isOwn(a) && others.has(boonOpt(nameOf(a)));
+                const mine = list.filter(a => !foreign(a));
+                const keep = mine.find(a => hasMacro(a) && isOwn(a)) ?? mine.find(hasMacro) ?? mine.find(isOwn) ?? mine.find(a => !nameOf(a)) ?? mine[0];
+                if (!keep) continue;
+                // Spare: unnamed / same-boon duplicates of the keeper; other buttons of this option stay.
+                const spare = mine.filter(a => a.id !== keep.id && (!nameOf(a) || isOwn(a)) && !hasMacro(a));
+                const drop = list.filter(a => foreign(a)).concat(spare);
+                if (!drop.length) continue;
+                await it.update(Object.fromEntries(drop.map(a => ['system.activities.-=' + a.id, null])));
+                trimmed.push(it.name + ' (' + drop.length + ' removed: ' + drop.map(a => nameOf(a) || 'unnamed').join(', ') + ')');
+            }
+            if (trimmed.length) report.push('One button per boon (D&D Beyond had copied the other boons onto each): ' + trimmed.join('; ') + '.');
+        }
         if (bare.length) report.push('No activity (left as text): ' + bare.join(', ') + '.');
 
         // Invoke Hell use: one, back on a short or long rest, shared by the options (characters and captains).
@@ -330,7 +382,7 @@ async function fixOne(actor) {
         if (hsAct) {
             await hs.update({['system.activities.' + hsAct.id + '.flags.' + MOD + '.court']: 'honeySweet', ['system.activities.' + hsAct.id + '.effects']: [],
                 ['system.activities.' + hsAct.id + '.range']: {units: 'self'}, ['system.activities.' + hsAct.id + '.target.affects']: {type: 'self'}});
-            report.push('Invoke Hell: Honey-Sweet Blades: click it; for 1 minute his weapon attacks against a creature carrying his seal have advantage, and a hit is a critical hit.');
+            report.push('Invoke Hell: Honey-Sweet Blades: click it; his next weapon attack against a creature carrying his seal has advantage, and a hit is a critical hit; it ends after that hit (1 minute at most).');
         }
         const tc = actor.items.find(i => /^invoke hell:\s*turncoat$/i.test(i.name));
         const tcAct = tc && (acts(tc).find(a => a.type === 'save') ?? acts(tc)[0]);

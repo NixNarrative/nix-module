@@ -15,6 +15,8 @@
 //   - Beasts of Ill Omen: enemies within 5 ft of her Bestial Spirit have disadvantage
 //     on saves against her spells.
 //   - Shadow Walk: Bonus Action teleport up to 120 ft (light check in chat).
+//   - Mage Slayer (2024), 1.8.0: Nix Fix's own, as Valintina's (Concentration Breaker on every
+//     creature she damages, Guarded Mind). Gambit's Premades' version is switched off.
 //  v14 differences:
 //   - CAT embedded macros; effects in v14 form; teleport through CAT (tokenUtils.teleportToken).
 //   - The v14 sheet has two Summon Beast spells (one without concentration). v13 deleted
@@ -248,7 +250,7 @@ const shadowWalk = async () => {
 // ===========================================================================
 //  INSTALL
 // ===========================================================================
-const NAMES = /^(Umbral Form offer|Umbral Form use|Strength of the Grave \(2024\)|Strength of the Grave reset|Beasts of Ill Omen aura|Shadow Walk teleport)$/;
+const NAMES = /^(Umbral Form offer|Umbral Form use|Strength of the Grave \(2024\)|Strength of the Grave reset|Beasts of Ill Omen aura|Shadow Walk teleport|Guarded Mind)$/;
 async function setCat(doc, add) {
     const cur = doc.flags?.cat?.embeddedMacros ?? [];
     await doc.update({'flags.cat.embeddedMacros': cur.filter(m => !NAMES.test(m.name ?? '')).concat(add)});
@@ -332,5 +334,49 @@ await actor.update({'flags.nix-module.creatureType': 'fey'});
 if (actor.type === 'npc' && actor.system.details?.type && actor.system.details.type.value !== 'fey') await actor.update({'system.details.type.value': 'fey'});
 await actor.update({'flags.nix-module.transmutedExtraTypes': ['necrotic']});
 report.push('<li>Transmuted Spell (homebrew): <b>necrotic</b> is offered next to acid, cold, fire, lightning, poison and thunder, and her necrotic spells (Blight, Finger of Death...) can be transmuted too. Needs the Sorcerer core 1.7.5 (re-apply it).</li>');
+
+// ---- 6. Mage Slayer (2024), Nix Fix's own (1.8.0, same as Valintina's) ------------------------------
+// Concentration Breaker runs in Nix Fix (court-extras.mjs), for every creature she damages, gated on
+// flags.nix-module.mageSlayer (this feat's id). Guarded Mind: a CAT save bonus macro on the feat.
+// Gambit's Premades' version (item macro on preDamageRollComplete, first hit target only) is switched off,
+// and CAT's Mass Apply told to leave the feat alone.
+const unset = path => typeof _del !== 'undefined' ? {[path]: _del} : {[path.replace(/\.([^.]+)$/, '.-=$1')]: null};
+const ms = actor.items.find(i => i.type === 'feat' && /^mage slayer\b/i.test(i.name.trim()));
+if (!ms) {
+    if (actor.flags?.['nix-module']?.mageSlayer) await actor.update(unset('flags.nix-module.mageSlayer'));
+    report.push('<li><b>Mage Slayer</b> not found.</li>');
+} else {
+    const off = [];
+    // Gambit's onUse change on the feat's passive effect: the change goes (the effect too if nothing else is on it).
+    const gpsChange = c => c?.key === 'flags.midi-qol.onUseMacroName' && /itemmacro/i.test(String(c.value ?? ''));
+    for (const e of Array.from(ms.effects ?? [])) {
+        const changes = e.system?.changes ?? [];
+        if (!changes.some(gpsChange)) continue;
+        const rest = changes.filter(c => !gpsChange(c));
+        if (rest.length) await e.update({'system.changes': rest});
+        else await e.delete();
+        off.push('its onUse effect');
+    }
+    const upd = {};
+    if (ms.flags?.dae?.macro) { Object.assign(upd, unset('flags.dae.macro')); off.push('its item macro'); }
+    if (/itemmacro/i.test(String(ms.flags?.['midi-qol']?.onUseMacroName ?? ''))) upd['flags.midi-qol.onUseMacroName'] = '';
+    if (ms.flags?.cat?.automation) { Object.assign(upd, unset('flags.cat.automation')); off.push('its automation (' + (ms.flags.cat.automation.source ?? '?') + ', now none)'); }
+    const gpsRefs = Object.entries(ms.flags?.cat?.macros ?? {}).filter(([, l]) => Array.isArray(l) && l.some(m => m?.source === 'gambits-premades'));
+    for (const [k, l] of gpsRefs) upd['flags.cat.macros.' + k] = l.filter(m => m?.source !== 'gambits-premades');
+    if (!ms.flags?.cat?.ignoreItem) upd['flags.cat.ignoreItem'] = true;
+    if (!ms.system.uses?.max) upd['system.uses'] = {max: '1', spent: 0, recovery: [{period: 'sr', type: 'recoverAll'}]};
+    if (Object.keys(upd).length) await ms.update(upd);
+    const guardedBody = 'return await (async () => {\nconst me = document.parent;\nif (!roll || roll.options?.nixGuardedMind) return;\n'
+        + 'const ab = (typeof saveId !== "undefined" && saveId) || roll?.options?.ability || roll?.data?.abilityId;\n'
+        + 'const add = await game.modules.get("nix-module")?.api?.court?.guardedMind(me, roll, ab);\nif (!add) return;\n'
+        + 'const out = await rollUtils.addToRoll(roll, String(add), {rollData: roll.data});\nout.options.nixGuardedMind = true;\nreturn out;\n})();';
+    await setCat(ms, [{name: 'Guarded Mind', event: 'save', pass: 'actorBonus', macros: [{priority: 90, macro: guardedBody}]}]);
+    if (actor.flags?.['nix-module']?.mageSlayer !== ms.id) await actor.update({'flags.nix-module.mageSlayer': ms.id});
+    report.push('<li>Mage Slayer (Nix Fix, as Valintina\'s): a concentrating creature ' + actor.name + ' damages (any of them, attack or save spell, once each per use, '
+        + 'only if it loses hit points) makes its concentration save with disadvantage; Guarded Mind (1/short rest, '
+        + (ms.system.uses?.value ?? 1) + ' left): when ' + actor.name + ' fails an Int, Wis or Cha save you\'re asked whether to succeed instead. '
+        + (off.length ? 'Gambit\'s Premades\' Mage Slayer switched off (' + off.join(', ') + '); ' : 'Gambit\'s Premades\' Mage Slayer already off; ')
+        + 'the Medkit\'s Mass Apply skips this feat. Applying an automation to it by hand would bring it back: re-run these fixes after.</li>');
+}
 
 await ChatMessage.create({whisper: [game.user.id], content: '<b>Petra fixes (v14) on ' + actor.name + '</b><ul>' + report.join('') + '</ul>'});

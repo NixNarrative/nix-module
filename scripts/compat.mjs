@@ -30,7 +30,7 @@ export const TESTED_V14 = [
     {id: 'dnd5e', label: 'D&D 5e system', tested: '6.1.1', min: '6.1.0', below: '6.2.0', system: true},
     {id: 'midi-qol', label: 'Midi QOL', tested: '14.7.0', min: '14.7.0', below: '15.0.0', required: true},
     {id: 'chris-premades', label: "Chris's Premades 2", tested: '2.1.9', min: '2.1.9', below: '3.0.0', required: true},
-    {id: 'cat', label: "Coven's Automation Toolkit (CAT)", tested: '0.1.9', min: '0.1.9', below: '0.2.0', required: true},
+    {id: 'cat', label: "Coven's Automation Toolkit (CAT)", tested: '0.1.11', min: '0.1.9', below: '0.2.0', required: true},
     {id: 'dae', label: 'DAE', tested: '14.6.10', min: '14.6.10', below: '15.0.0'},
     {id: 'gambits-premades', label: "Gambit's Premades", tested: '3.0.5', min: '3.0.0', below: '4.0.0'},
     {id: 'autoanimations', label: 'Automated Animations', tested: '8.0.7', min: '8.0.0', below: '9.0.0'},

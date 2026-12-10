@@ -341,6 +341,46 @@ else {
     }
 }
  
+// ---- 6b. Find Steed: her own steeds (1.8.0, Nix 2026-12-01) ------------------------------------------------
+// Chris's Premades 2's Find Steed is dnd5e's summon activity, which only offers its profiles (three generic
+// Otherworldly Steeds). Every actor in her steed folder (and its subfolders) becomes a profile, listed first; the
+// generic ones stay. Folder: flags.nix-module.steedFolder on the spell, else an Actors folder named
+// "<first name>'s Steed(s)" (apostrophe optional). A profile CAT has no settings for is summoned as the actor is
+// (no stat changes, CAT 0.1.9 handlers/summon.mjs); Chris's Premades 2's Life Bond still attaches.
+{
+    const STEED_PREFIX = 'nixSteed';
+    const first = lc(actor.name.split(/\s+/)[0]);
+    const norm = s => lc(s).replace(/['\u2019]/g, '');
+    // Every Find Steed she has: Chris's Premades 2's 2024 one (a summon activity: profiles) and its 2014 one (its own
+    // macro with a "Steed Actor Folder" setting, flags.cat.config.folder: exact folder name, that folder only).
+    const spells = actor.items.filter(i => i.type === 'spell' && /^find steed$/i.test(i.name.trim()));
+    if (!spells.length) report.push('<li><b>Find Steed</b> not found (apply Chris\'s Premades 2\'s Find Steed in the Medkit, then run this again).</li>');
+    for (const spell of spells) {
+        const named = spell.flags?.['nix-module']?.steedFolder;
+        const folder = game.folders.find(f => f.type === 'Actor' && (named ? norm(f.name) === norm(named) : [first + 's steed', first + 's steeds', first + ' steed', first + ' steeds'].includes(norm(f.name))));
+        const label = named ?? (actor.name.split(/\s+/)[0] + 's Steed');
+        const ids = new Set();
+        const walk = f => { if (!f || ids.has(f.id)) return; ids.add(f.id); for (const c of game.folders.filter(x => x.type === 'Actor' && x.folder?.id === f.id)) walk(c); };
+        walk(folder);
+        const steeds = folder ? game.actors.filter(a => a.folder && ids.has(a.folder.id)).sort((x, y) => x.name.localeCompare(y.name)) : [];
+        const act = spell.system.activities?.contents.find(a => a.type === 'summon');
+        if (!act) {
+            // 1.8.0 (Nix 2026-12-01: still the generic Camel / Elk / Mastiff / Pony / Warhorse): the 2014 version.
+            if (!folder) { report.push('<li>Find Steed (2014): no Actors folder named <b>' + label + '</b>, so it still offers the generic steeds. Make that folder, put the steed in it, and run this again.</li>'); continue; }
+            await spell.update({'flags.cat.config.folder': folder.name});
+            const direct = game.actors.filter(a => a.folder?.id === folder.id).map(a => a.name);
+            report.push('<li>Find Steed (2014): its form list now comes from <b>' + folder.name + '</b>: ' + (direct.join(', ') || '<i>empty, put the steed in it</i>')
+                + (steeds.length > direct.length ? ' (this version only reads that folder itself, not its subfolders)' : '') + '.</li>');
+            continue;
+        }
+        const keep = foundry.utils.deepClone(act.toObject().profiles ?? []).filter(p => !String(p._id ?? '').startsWith(STEED_PREFIX));
+        const mine = steeds.map(a => ({_id: (STEED_PREFIX + a.id).slice(0, 16), name: a.name, uuid: a.uuid, count: '1', cr: '', level: {min: null, max: null}, types: []}));
+        await spell.update({['system.activities.' + act.id + '.profiles']: mine.concat(keep)});
+        if (!folder) report.push('<li>Find Steed: no Actors folder named <b>' + label + '</b>, so only the generic steeds are offered. Make that folder, put her steed in it, and run this again.</li>');
+        else report.push('<li>Find Steed: ' + (mine.length ? 'her steeds from <b>' + folder.name + '</b> are offered first: ' + mine.map(p => p.name).join(', ') + ' (summoned with their own stats; Life Bond still works).' : 'the folder <b>' + folder.name + '</b> is empty: put her steed in it and run this again.') + ' The generic steeds stay at the end of the list.</li>');
+    }
+}
+
 // ---- 7. What's left -------------------------------------------------------------------------------
 {
     const later = [];

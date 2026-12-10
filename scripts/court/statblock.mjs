@@ -184,6 +184,27 @@ const deep = o => foundry.utils.deepClone(o);
 const swapActorId = (data, from, to) => JSON.parse(JSON.stringify(data).split('Actor.' + from).join('Actor.' + to));
 export const statBlocksOf = src => game.actors.filter(a => a.type === 'npc' && a.flags?.[MODULE_ID]?.statBlock?.source === src.uuid);
 
+const CHARACTER_ONLY_TRAITS = ['weaponProf', 'armorProf'];
+const npcTraits = t => { const o = deep(t ?? {}); for (const k of CHARACTER_ONLY_TRAITS) delete o[k]; return o; };
+// 1.8.0: Active Effect changes on those traits (Mastery of Bloodrift adds to weaponProf.mastery.value) would rebuild them
+// on the NPC as a plain value -> Tidy's weaponProf.mastery.value.has() throws, blank sheet. NPCs can't use them anyway
+// (dnd5e 6.0.6 weapon.mjs masteryOptions reads the actor's weaponProf). Changes sit in .changes (v13) or .system.changes (v14).
+const charTraitKey = k => CHARACTER_ONLY_TRAITS.some(t => String(k ?? '').startsWith('system.traits.' + t));
+function stripCharTraitChanges(effects) {
+    let n = 0;
+    for (const e of effects ?? []) for (const holder of [e, e.system]) {
+        if (!Array.isArray(holder?.changes)) continue;
+        const keep = holder.changes.filter(c => !charTraitKey(c.key));
+        n += holder.changes.length - keep.length; holder.changes = keep;
+    }
+    return n;
+}
+const npcItemsEffects = (items, effects) => {
+    let n = stripCharTraitChanges(effects);
+    for (const i of items ?? []) n += stripCharTraitChanges(i.effects);
+    return n;
+};
+
 function systemFrom(src, cr) {
     const s = deep(src._source.system);
     const p = src.system;
@@ -194,7 +215,9 @@ function systemFrom(src, cr) {
     attributes.hp = {value: p.attributes.hp.value, max: p.attributes.hp.max, temp: s.attributes?.hp?.temp ?? null, tempmax: s.attributes?.hp?.tempmax ?? null, formula: ''};
     attributes.hd = {spent: src.items.filter(i => i.type === 'class').reduce((n, c) => n + (Number(c.system.hd?.spent) || 0), 0)};
     return {
-        abilities: s.abilities, skills: s.skills, tools: s.tools, bonuses: s.bonuses, spells: s.spells, currency: s.currency, traits: s.traits,
+        // 1.7.10: weaponProf / armorProf are character-only (dnd5e 6.0.6 npc.mjs has neither). Copied onto an NPC
+        // they stay plain arrays, and Tidy 5e's item tables call weaponProf.mastery.value.has() -> blank sheet (Dracula v14).
+        abilities: s.abilities, skills: s.skills, tools: s.tools, bonuses: s.bonuses, spells: s.spells, currency: s.currency, traits: npcTraits(s.traits),
         attributes,
         // 1.7.5: the NPC's creature type follows Nix Fix's own setting on the character (Dhampir vampires: undead).
         details: {...deep(s.details ?? {}), cr, ...(src.flags?.[MODULE_ID]?.creatureType
@@ -260,9 +283,15 @@ export async function makeStatBlock(src, {cr, rebuild = null} = {}) {
     if (rebuild) {
         npc = rebuild;
         const items = swapActorId(s.items, src.id, npc.id), effects = swapActorId(s.effects, src.id, npc.id);
+        const stripped = npcItemsEffects(items, effects);
+        if (stripped) report.push('Left out ' + stripped + ' effect change(s) on weapon / armor proficiency (character-only, would break the NPC sheet).');
         const flags = swapActorId(s.flags ?? {}, src.id, npc.id);
         if (npc.items.size) await npc.deleteEmbeddedDocuments('Item', npc.items.map(i => i.id));
         if (npc.effects.size) await npc.deleteEmbeddedDocuments('ActiveEffect', npc.effects.map(e => e.id));
+        // Earlier builds copied the character-only traits onto the NPC: take them off on a rebuild.
+        const strip = {};
+        for (const k of CHARACTER_ONLY_TRAITS) if (npc._source.system?.traits?.[k] !== undefined) delKey(strip, 'system.traits.' + k);
+        if (Object.keys(strip).length) await npc.update(strip);
         await npc.update({system: systemFrom(src, crNum), flags: {...flags, [MODULE_ID]: {...(flags[MODULE_ID] ?? {}), statBlock: {source: src.uuid, at: Date.now()}}}}, {diff: false, recursive: true});
         await npc.createEmbeddedDocuments('Item', items, {keepId: true});
         if (effects.length) await npc.createEmbeddedDocuments('ActiveEffect', effects, {keepId: true});
@@ -276,6 +305,8 @@ export async function makeStatBlock(src, {cr, rebuild = null} = {}) {
             prototypeToken: swapActorId(s.prototypeToken, src.id, id), flags, system: systemFrom(src, crNum),
             items: swapActorId(s.items, src.id, id), effects: swapActorId(s.effects, src.id, id)
         };
+        const stripped = npcItemsEffects(data.items, data.effects);
+        if (stripped) report.push('Left out ' + stripped + ' effect change(s) on weapon / armor proficiency (character-only, would break the NPC sheet).');
         npc = await Actor.implementation.create(data, {keepId: true, keepEmbeddedIds: true});
         report.push('New NPC actor ' + esc(npc.name) + ' (CR ' + crNum + ') in the same folder. The character copy is untouched.');
     }

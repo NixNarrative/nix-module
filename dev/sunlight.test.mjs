@@ -44,4 +44,33 @@ assert.equal(S.sensitivityOf({items: [{name: 'Pack Tactics', system: {}}]}), nul
 assert.equal(S.checkEffect(S.sensitivityOf(mk('ability checks')), 'Daylight').changes[0].key, 'flags.midi-qol.disadvantage.check.all');
 assert.equal(S.checkEffect(S.sensitivityOf(mk('Perception')), 'Daylight').changes[0].key, 'flags.midi-qol.disadvantage.skill.prc');
 
+
+// 1.8.0: a token's position comes from its document (the move's end), not the animated placeable.
+{
+    const prev = globalThis.canvas;
+    globalThis.canvas = {...(prev ?? {}), dimensions: {...(prev?.dimensions ?? {}), size: 100, distance: 5}, grid: {size: 100}};
+    const walking = {center: {x: 50, y: 50}, document: {x: 1000, y: 2000, width: 1, height: 1}};
+    assert.deepEqual(S.centerOf(walking), {x: 1050, y: 2050}, 'document position, not the animation');
+    assert.deepEqual(S.centerOf({document: {x: 0, y: 0, width: 3, height: 3}}), {x: 150, y: 150}, 'Huge token centre');
+    assert.deepEqual(S.centerOf({center: {x: 7, y: 8}}), {x: 7, y: 8}, 'no document: placeable centre');
+    const src = [{x: 1050, y: 2050, radiusFt: 60}];
+    assert.ok(S.tokenInSunlight(walking, src), 'a creature that walked in is in the light at once');
+    globalThis.canvas = prev;
+}
+
+// 1.8.0: Region area from its shape data (v14), holes subtract.
+{
+    const circle = {shapes: [{type: 'circle', x: 1000, y: 1000, radius: 1200}]};
+    assert.ok(S.regionContains(circle, {x: 1500, y: 1500}), 'inside the 60-ft circle');
+    assert.ok(!S.regionContains(circle, {x: 2500, y: 2500}), 'outside the circle');
+    const holed = {shapes: [{type: 'rectangle', x: 0, y: 0, width: 1000, height: 1000}, {type: 'circle', x: 500, y: 500, radius: 100, hole: true}]};
+    assert.ok(S.regionContains(holed, {x: 100, y: 100}), 'in the rectangle');
+    assert.ok(!S.regionContains(holed, {x: 500, y: 520}), 'in the hole');
+    const poly = {shapes: [{type: 'polygon', points: [0, 0, 1000, 0, 1000, 1000, 0, 1000]}]};
+    assert.ok(S.regionContains(poly, {x: 400, y: 600}) && !S.regionContains(poly, {x: 1400, y: 600}), 'polygon');
+    assert.ok(S.regionContains({shapes: [{type: 'emanation', base: {x: 0, y: 0}, radius: 300}]}, {x: 100, y: 100}), 'emanation');
+    assert.ok(S.regionContains({shapes: [{type: 'ellipse', x: 0, y: 0, radiusX: 300, radiusY: 100, rotation: 0}]}, {x: 250, y: 0}), 'ellipse');
+    const unknown = {shapes: [{type: 'weird'}], testPoint: () => true};
+    assert.ok(S.regionContains(unknown, {x: 0, y: 0}), 'unknown shape: Foundry testPoint fallback');
+}
 console.log('sunlight.test: all passed');

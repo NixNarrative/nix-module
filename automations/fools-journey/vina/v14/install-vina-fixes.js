@@ -5,8 +5,9 @@
 //   - Potent Spellcasting: +Wis written into each Cleric cantrip's damage (no macro)
 //   - Chef: Vina's Sweet Treats (bake on a Long Rest, Give a Treat, sparkle on eating)
 //   - Divine Intervention: pick level -> Cleric spell -> cast free (button menus)
-//   - Warding Flare / Improved: Chris's Premades 2 does both on v14 (ours retired);
-//     only the "no target confirmation" setting is kept
+//   - Warding Flare / Improved (1.8.0): Nix Fix again (Chris's Premades 2.1.11's macros are taken off):
+//     attacker within 30 ft -> prompt -> use + reaction spent, Disadvantage, Improved temp HP
+//     to the creature attacked at any distance
 //  v14 changes: CAT macros (rest/actorLong, activityRollFinished, itemRollFinished),
 //  DialogApp replaced with button dialogs, compendium lookup through CAT.
 // =====================================================================
@@ -187,6 +188,82 @@ const divineClean = async () => {
     if (old.length) await me.deleteEmbeddedDocuments('Item', old);
 };
  
+// Warding Flare: roll / sceneAttackRollConfig / 300 on the Warding Flare item (1.8.0).
+// Chris's Premades 2.1.11 (wardingFlare.mjs) checks the attacker's range, then spends the use with a synthetic roll
+// aimed at the creature attacked: Midi refuses that roll when the ally is more than 30 ft from her (no use, no
+// reaction, no temp HP) and the macro adds Disadvantage anyway. Here: same checks (attacker seen and within the
+// activity's range, Midi's measure), the use and reaction are spent directly, Disadvantage only after that, and
+// Improved Warding Flare's temp HP goes to the creature attacked through its own heal activity (range: any).
+const flareAttacked = async () => {
+    const flare = document instanceof Item ? document : (document?.item ?? document?.parent);
+    const me = flare?.actor;
+    if (!me || !workflow?.actor || workflow.actor.uuid === me.uuid) return;
+    // 1.8.0 (Nix 2026-11-30 video: asked twice): Chris's Premades 2's own Warding Flare (same pass, same prompt) was
+    // back on the item (a Medkit apply after Vina fixes). CAT lists the macros before running them, so for this attack
+    // ours stands down (one prompt: theirs) and takes their refs off; from the next attack on it's ours alone.
+    const CPR_FLARE = ['warding-flare', 'improved-warding-flare', 'improved-flare'];
+    // Chris's Premades 2.1.9+ keeps its ref on the ACTIVITY (wardingFlare.mjs: {document: activity}), older ones on the item.
+    const cprRefs = d => Object.entries(d?.flags?.cat?.macros ?? {}).filter(([, l]) => Array.isArray(l)
+        && l.some(m => m?.source === 'chris-premades' && CPR_FLARE.includes(m?.identifier)));
+    const flareItem = flare;
+    const anyCpr = it => !!it && (cprRefs(it).length > 0 || (it.system.activities?.contents ?? []).some(a => cprRefs(a).length > 0));
+    if (anyCpr(flareItem)) {
+        const imp = me.items.find(i => i.type === 'feat' && (/^improved (warding )?flare/i.test(i.name.trim())
+            || ['improved-flare', 'improved-warding-flare'].includes(i.system.identifier)));
+        for (const it of [flareItem, imp].filter(Boolean)) {
+            const upd = {'flags.cat.ignoreItem': true};
+            const keep = l => l.filter(m => !(m?.source === 'chris-premades' && CPR_FLARE.includes(m?.identifier)));
+            for (const [k, l] of cprRefs(it)) upd['flags.cat.macros.' + k] = keep(l);
+            for (const a of it.system.activities?.contents ?? []) for (const [k, l] of cprRefs(a)) upd['system.activities.' + a.id + '.flags.cat.macros.' + k] = keep(l);
+            await documentUtils.update(it, upd);
+        }
+        const gmIds = game.users.filter(u => u.isGM).map(u => u.id);
+        await ChatMessage.create({whisper: gmIds, content: '<b>Warding Flare (Nix Fix):</b> Chris\'s Premades 2\'s Warding Flare was back on '
+            + me.name + ' (a Medkit apply?). It answers this attack; Nix Fix took it off again and handles the next ones.'});
+        return;
+    }
+    if (workflow.tracker?.hasDisadvantage) return;
+    if (!workflowUtils.isAttackType(workflow, 'attack')) return;
+    const asDoc = t => t?.document ?? t;
+    const attacker = asDoc(workflow.token);
+    const attacked = asDoc(Array.from(workflow.targets?.tokens ?? workflow.targets ?? [])[0]);
+    const mine = actorUtils.getFirstToken(me);
+    if (!mine || !attacker || !attacked) return;
+    const improved = me.items.find(i => i.type === 'feat' && (/^improved (warding )?flare/i.test(i.name.trim())
+        || ['improved-flare', 'improved-warding-flare'].includes(i.system.identifier)));
+    const isMe = attacked.uuid === mine.uuid || attacked.actor?.uuid === me.uuid;
+    let rules = '2024';
+    try { rules = documentUtils.getRules?.(flare) ?? rules; } catch {}
+    if (!isMe && rules === '2014' && !improved) return;
+    if (!(flare.system.uses?.value > 0)) return;
+    if (tokenUtils.isEnemy(attacked, mine)) return;
+    if (actorUtils.hasUsedReaction(me)) return;
+    if (!tokenUtils.canSee(mine, attacker)) return;
+    const act = flare.system.activities.contents.find(a => a.type !== 'heal') ?? flare.system.activities.contents[0];
+    const range = act ? MidiQOL.checkActivityRange(act, mine, [attacker], false) : null;
+    if (!range || range.result === 'fail') return;
+    workflow.nixWardingFlare ??= new Set();
+    if (workflow.nixWardingFlare.has(me.uuid)) return;
+    workflow.nixWardingFlare.add(me.uuid);
+    const userId = queryUtils.firstOwner(me, true) ?? game.user.id;
+    if (!await dialogUtils.confirmUseItem(flare, {userId})) return;
+    const fresh = me.items.get(flare.id);
+    if (!(fresh?.system.uses?.value > 0)) return;
+    await documentUtils.update(fresh, {'system.uses.spent': (Number(fresh.system.uses.spent) || 0) + 1});
+    if (game.combat?.started) await actorUtils.setReactionUsed(me);
+    const blindProof = !!workflow.actor.system.traits?.ci?.value?.has?.('blinded');
+    if (!blindProof) workflow.tracker.disadvantage.add('warding-flare', fresh.name);
+    const left = me.items.get(flare.id)?.system.uses?.value ?? 0;
+    await ChatMessage.create({speaker: ChatMessage.getSpeaker({actor: me}),
+        content: '<b>' + fresh.name + ':</b> ' + me.name + ' flares divine light at ' + attacker.name + '. '
+            + (blindProof ? 'It can\'t be blinded: no Disadvantage.' : 'Its attack on ' + (isMe ? me.name : attacked.name) + ' has Disadvantage.')
+            + ' (' + left + ' left)'});
+    if (!improved || !attacked.actor) return;
+    const heal = improved.system.activities.contents.find(a => a.type === 'heal');
+    if (!heal) return;
+    await workflowUtils.syntheticActivityRoll(heal, [attacked], {options: {workflowOptions: {targetConfirmation: 'none', nixWardingFlare: true}}});
+};
+ 
 // =====================================================================
 //  Install
 // =====================================================================
@@ -278,35 +355,50 @@ else {
     report.push('<li>Divine Intervention: choose a level, then a Cleric spell (buttons, with Back); cast under its normal name with no slot; the temporary copy is removed afterwards (concentration spells: on her next Long Rest).</li>');
 }
  
-// ---- 4. Warding Flare / Improved Warding Flare --------------------------------------------------------
+// ---- 4. Warding Flare / Improved Warding Flare (1.8.0: Nix Fix, see flareAttacked) -------------------------
 const flare = find(/^warding flare/i);
-const improved = find(/^improved warding flare/i);
+const improved = actor.items.find(i => i.type === 'feat' && /^improved (warding )?flare/i.test(i.name.trim()));
+const FLARE_NAMES = ['Warding Flare (Nix Fix)', 'Improved Warding Flare temp HP'];
+// Take Chris's Premades 2's macro references off (both items), keep the rest of its data.
+const CPR_IDS = ['warding-flare', 'improved-warding-flare', 'improved-flare'];
+async function dropCprRefs(it) {
+    // On the item (older Chris's Premades 2) and on each activity (2.1.9+: its Warding Flare macro is activity-level).
+    const upd = {};
+    let n = 0;
+    const strip = (macros, prefix) => {
+        for (const [k, list] of Object.entries(macros ?? {})) {
+            if (!Array.isArray(list)) continue;
+            const keep = list.filter(m => !(m?.source === 'chris-premades' && CPR_IDS.includes(m?.identifier)));
+            if (keep.length !== list.length) { upd[prefix + k] = keep; n += list.length - keep.length; }
+        }
+    };
+    strip(it.flags?.cat?.macros, 'flags.cat.macros.');
+    for (const a of it.system.activities?.contents ?? []) strip(a.flags?.cat?.macros, 'system.activities.' + a.id + '.flags.cat.macros.');
+    if (n) await it.update(upd);
+    return n;
+}
+let flareTaken = 0;
 for (const it of [flare, improved].filter(Boolean)) {
     for (const a of it.system.activities.contents) await a.update({'midiProperties.confirmTargets': 'never'});
-    await setCat(it, ['Improved Warding Flare temp HP'], []);
-    await dropOld(it, ['Improved Warding Flare temp HP']);
+    flareTaken += await dropCprRefs(it);
+    // 1.8.0: keep the Medkit's mass apply from putting Chris's Premades 2's Warding Flare back (it asked twice).
+    if (!it.flags?.cat?.ignoreItem) await it.update({'flags.cat.ignoreItem': true});
+    await dropOld(it, FLARE_NAMES);
 }
-if (flare) report.push('<li>Warding Flare' + (improved ? ' + Improved' : '') + ': ' + (premadeOn(flare) === 'cpr2' && (!improved || premadeOn(improved) === 'cpr2')
-    ? 'Chris\'s Premades 2 handles both (the temp HP too); ours retired. Target confirmation off.'
-    : '<b>apply Chris\'s Premades 2\'s Warding Flare and Improved Warding Flare in the Medkit</b> (ours is retired on v14).') + '</li>');
-// 1.7.5: Chris's Premades 2.1.9 rewrote both (Warding Flare now prompts when she or an ally is attacked; Improved Warding
-// Flare's temp HP runs from a roll macro on its own activity). Copies applied before 2.1.9 keep the old hooks, and the
-// Medkit may not flag Improved Warding Flare (its version stayed 2.1.4), so check here.
-{
-    const older = (v, than) => { const a = String(v ?? '0').split('.').map(Number), b = than.split('.').map(Number);
-        for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== b[i]) return (a[i] || 0) < b[i]; } return false; };
-    const stale = [];
-    for (const it of [flare, improved].filter(Boolean)) {
-        if (premadeOn(it) !== 'cpr2') continue;
-        const cat = it.flags?.cat ?? {};
-        const why = [];
-        if (older(cat.automation?.version, '2.1.9')) why.push('applied with Chris\'s Premades ' + (cat.automation?.version ?? '?'));
-        if (it === improved && (cat.macros?.item ?? []).length && !(cat.macros?.roll ?? []).length) why.push('still hooked to the old item macros, not 2.1.9\'s roll macro');
-        if (why.length) stale.push(it.name + ' (' + why.join('; ') + ')');
-    }
-    if (stale.length) report.push('<li><b>Re-apply in the Medkit (Chris\'s Premades 2.1.9 rewrote them): ' + stale.join(', ')
-        + '.</b> Until then Improved Warding Flare gives no temp HP. Then run Vina fixes again (target confirmation off).</li>');
+if (flare) await setCat(flare, FLARE_NAMES, [entry('Warding Flare (Nix Fix)', 'roll', 'sceneAttackRollConfig', 300, flareAttacked)]);
+if (improved) {
+    await setCat(improved, FLARE_NAMES, []);
+    // Its heal is aimed at the creature attacked, which can be any distance from her.
+    for (const a of improved.system.activities.contents.filter(x => x.type === 'heal'))
+        await a.update({range: {units: 'any', value: '', special: '', override: true}});
 }
+if (!flare) report.push('<li><b>Warding Flare</b> not found.</li>');
+else report.push('<li>Warding Flare' + (improved ? ' + Improved' : '') + ' (Nix Fix): asked when a creature within 30 ft of her (from its space) that she can see attacks her or an ally;'
+    + ' yes spends a use and her reaction, then the attack has Disadvantage'
+    + (improved ? (improved.system.activities.contents.some(x => x.type === 'heal') ? '; Improved: temp HP to the creature attacked, any distance'
+        : '; <b>Improved Warding Flare has no heal activity</b>, so no temp HP (apply it in the Medkit, then run this again)') : '')
+    + '. ' + (flareTaken ? 'Chris\'s Premades 2\'s Warding Flare macros taken off. ' : '') + 'Both items are skipped by the Medkit\'s mass apply (applying Chris\'s Premades\' Warding Flare on the item itself brings back the double prompt). '
+    + '<b>Don\'t re-apply them in the Medkit</b> (if you do, run Vina fixes again).</li>');
  
 // ---- 5. Hold Person (Chris's Premades 2 does the repeat save) + leftovers ---------------------------
 {

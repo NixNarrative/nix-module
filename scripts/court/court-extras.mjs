@@ -11,7 +11,8 @@
 //     file keeps Chris's Premades' range check (5 ft, 30 with Unfettered) and the heal / cost.
 //   Mage Slayer (2024): concentration breaker (disadvantage on the concentration save of a
 //     creature she damages) and Guarded Mind (api.court.guardedMind, called from the feat's
-//     save-bonus macro the fixes installer writes).
+//     save-bonus macro the fixes installer writes). 1.8.0: also Petra's (flags.nix-module.mageSlayer),
+//     every creature damaged in the workflow (Midi's isDamaged), not only attack targets.
 //  Activity kinds (flags.nix-module.court): honeySweet, vengefulShot, conduit.
 // =====================================================================
 import {MODULE_ID, TITLE} from '../constants.mjs';
@@ -105,9 +106,9 @@ async function honeySweet(actor) {
     const old = honeyOn(actor);
     if (old) await old.delete();
     await actor.createEmbeddedDocuments('ActiveEffect', fxAll([{name: 'Invoke Hell: Honey-Sweet Blades', img: 'icons/skills/melee/blade-tip-chipped-blood-red.webp', transfer: false,
-        duration: {seconds: 60}, description: 'Weapon attacks against a creature carrying his seal have advantage, and a hit is a critical hit.',
+        duration: {seconds: 60}, description: 'His next weapon attack against a creature carrying his seal has advantage, and a hit is a critical hit. Ends after that hit (1 minute at most).',
         flags: {[MODULE_ID]: {honeySweet: {owner: actor.uuid}}}}]));
-    await say(actor, '<b>Invoke Hell: Honey-Sweet Blades:</b> for 1 minute ' + esc(actor.name) + '\'s weapon attacks against creatures carrying his seal have advantage and hit as critical hits.');
+    await say(actor, '<b>Invoke Hell: Honey-Sweet Blades:</b> ' + esc(actor.name) + '\'s next weapon attack against a creature carrying his seal has advantage, and a hit is a critical hit (1 minute at most).');
 }
 const sealedBy = (t, a) => !!t?.actor && sealsOf(t.actor, a).length > 0;
 async function honeyPreamble(wf) {
@@ -120,13 +121,17 @@ async function honeyPreamble(wf) {
         duration: {turns: 1}, changes: [{key: 'flags.midi-qol.advantage.attack.all', mode: MODES.OVERRIDE, value: '1', priority: 20}],
         flags: {dae: {specialDuration: ['1Attack']}, [MODULE_ID]: {transient: true}}}]));
 }
+// 1.8.0 (Nix 2026-12-10, Lucian v14): it ends with his first hit on a sealed creature (it lasted the full minute).
 async function honeyHit(wf) {
-    const a = wf.actor;
-    if (!wf.nixHoney || !honeyOn(a) || wf.isCritical || !wf.hitTargets?.size) return;
+    const a = wf.actor, on = honeyOn(a);
+    if (!wf.nixHoney || !on || !wf.hitTargets?.size) return;
     if (!sealedBy(wf.hitTargets.first(), a)) return;
-    await wf.setAttackRoll(cpr().rollUtils.makeCritical(wf.attackRoll));
-    wf.isCritical = true;
-    await say(a, '<b>Honey-Sweet Blades:</b> the hit becomes a critical hit.');
+    if (!wf.isCritical) {
+        await wf.setAttackRoll(cpr().rollUtils.makeCritical(wf.attackRoll));
+        wf.isCritical = true;
+    }
+    await on.delete().catch(() => {});
+    await say(a, '<b>Honey-Sweet Blades:</b> the hit is a critical hit, and Honey-Sweet Blades ends.');
 }
 
 // ======================================================== Vengeful Shot (v13)
@@ -197,26 +202,40 @@ async function conduitAfter(wf) {
 }
 
 // ======================================================== Mage Slayer (2024)
+// Whose Mage Slayer is Nix Fix's: the lieutenants' fixes keep the feat's id in their court config (ltOf().mageSlayer);
+// 1.8.0: anyone else's fixes (Petra) put it in flags.nix-module.mageSlayer on the actor.
+export function mageSlayerItem(a) {
+    const id = ltOf(a)?.mageSlayer || a?.flags?.[MODULE_ID]?.mageSlayer;
+    return id ? a.items.get(id) ?? null : null;
+}
 const concentrating = a => !!a && (a.statuses?.has?.(CONFIG.specialStatusEffects?.CONCENTRATING ?? 'concentrating') || a.effects.some(e => !e.disabled && e.statuses?.has?.('concentrating')));
-async function mageSlayerDamage(wf) {
-    const a = wf.actor;
-    if (!ltOf(a)?.mageSlayer || !a.items.get(ltOf(a).mageSlayer)) return;
-    const hit = wf.activity?.type === 'attack' ? Array.from(wf.hitTargets ?? []) : Array.from(wf.targets ?? []);
-    for (const t of hit) {
-        if (!t?.actor || t.actor.uuid === a.uuid || !concentrating(t.actor)) continue;
-        if (t.actor.effects.some(e => e.flags?.[MODULE_ID]?.mageSlayer === wf.id)) continue;
-        await gm('effect', {actor: t.actor.uuid, data: {name: 'Mage Slayer: concentration', img: 'icons/magic/control/debuff-energy-hold-teal-blue.webp', transfer: false,
-            duration: {seconds: 6}, description: 'Disadvantage on the saving throw to keep concentration (' + a.name + '\'s Mage Slayer).',
-            changes: [{key: 'flags.midi-qol.disadvantage.concentration', mode: MODES.OVERRIDE, value: '1', priority: 20}],
-            flags: {dae: {specialDuration: ['isSave']}, [MODULE_ID]: {mageSlayer: wf.id, transient: true}}}});
-    }
+// Concentration Breaker, 1.8.0: on Midi's isDamaged (v13 and v14: once per target and damage list, with the damage
+// worked out and before it's applied, so before the concentration save). Every creature the workflow damages counts
+// (attack hits and save / area spells alike), only if it loses hit points (temp HP too when Midi checks
+// concentration for those), once per creature per workflow. The effect goes after its next Con save:
+// "isSave.con" on v13 + v14 (v13 Midi 13.0.73 never matches "isConcentrationSave"), "isConcentrationSave" on v14.
+const tempChecks = () => { try { return !!globalThis.MidiQOL?.configSettings?.()?.tempHPDamageConcentrationCheck; } catch { return false; } };
+async function mageSlayerDamaged(target, wf, ditem) {
+    const a = wf?.actor;
+    if (!a || !mageSlayerItem(a)) return;
+    const ta = target?.actor;
+    if (!ta || ta.uuid === a.uuid || !concentrating(ta)) return;
+    if (!((Number(ditem?.hpDamage) || 0) > 0 || ((Number(ditem?.tempDamage) || 0) > 0 && tempChecks()))) return;
+    const done = (wf.nixMageSlayer ??= new Set());
+    if (done.has(ta.uuid)) return;
+    done.add(ta.uuid);
+    if (ta.effects.some(e => wf.id && e.flags?.[MODULE_ID]?.mageSlayer === wf.id)) return;
+    await gm('effect', {actor: ta.uuid, data: {name: 'Mage Slayer: concentration', img: 'icons/magic/control/debuff-energy-hold-teal-blue.webp', transfer: false,
+        duration: {seconds: 6}, description: 'Disadvantage on the saving throw to keep concentration (' + a.name + '\'s Mage Slayer).',
+        changes: [{key: 'flags.midi-qol.disadvantage.concentration', mode: MODES.OVERRIDE, value: '1', priority: 20}],
+        flags: {dae: {specialDuration: ['isSave.con', 'isConcentrationSave']}, [MODULE_ID]: {mageSlayer: wf.id ?? true, transient: true}}}});
 }
 // Guarded Mind: called from the feat's save-bonus macro. Returns the number to add (making it a success) or null.
 export async function guardedMind(actor, roll, ability) {
     if (!['int', 'wis', 'cha'].includes(ability)) return null;
     const target = Number(roll?.options?.target);
     if (!target || !(roll.total < target)) return null;
-    const ms = actor.items.get(ltOf(actor)?.mageSlayer ?? '') ?? actor.items.find(i => i.type === 'feat' && /^mage slayer\b/i.test(i.name));
+    const ms = mageSlayerItem(actor) ?? actor.items.find(i => i.type === 'feat' && /^mage slayer\b/i.test(i.name));
     if (!ms || (ms.system.uses?.max && !(Number(ms.system.uses.value) > 0))) return null;
     const ok = await cpr().dialogUtils.confirm('Guarded Mind (' + actor.name + ')', actor.name + ' failed a ' + (CONFIG.DND5E.abilities[ability]?.label ?? ability)
         + ' save (' + roll.total + ' vs DC ' + target + '). Succeed instead? (Mage Slayer, once per short rest)', {userId: gmId()});
@@ -236,7 +255,7 @@ async function onPreamble(wf) {
     if (wf?.aborted) return false;
 }
 async function onAttackComplete(wf) { try { if (wf?.actor) await honeyHit(wf); } catch (err) { console.error(TITLE + ' | Honey-Sweet Blades', err); } }
-async function onDamageRolled(wf) { try { if (wf?.actor) await mageSlayerDamage(wf); } catch (err) { console.error(TITLE + ' | Mage Slayer', err); } }
+async function onDamaged(target, data) { try { if (data?.workflow?.actor) await mageSlayerDamaged(target, data.workflow, data.ditem ?? data.damageItem); } catch (err) { console.error(TITLE + ' | Mage Slayer', err); } }
 async function onRollFinished(wf) {
     try {
         const kind = kindOf(wf?.activity);
@@ -251,7 +270,7 @@ export function registerCourtExtras() {
     Hooks.on(HOOKS.preambleComplete, onPreamble);
     if (!isCat()) Hooks.on('midi-qol.preambleComplete', onPreamble);
     Hooks.on(HOOKS.attackRollComplete, onAttackComplete);
-    Hooks.on(HOOKS.damageRollComplete, onDamageRolled);
+    Hooks.on('midi-qol.isDamaged', onDamaged);
     Hooks.on(HOOKS.rollFinished, onRollFinished);
     Hooks.on('createActiveEffect', onCreateEffect);
     Hooks.on('deleteActiveEffect', onDeleteEffect);

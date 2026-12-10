@@ -85,4 +85,44 @@ assert.deepEqual(B.take('Actor.vina').p.options, ['tb', 'grapple'], 'Huge target
 vina.system.traits.size = 'med'; syd.flags['nix-module'].brawl = false;
 await run(DMG, wf('w6'));
 assert.equal(B.take('Actor.vina'), null, 'unmarked actor ignored');
+
+// 1.8.0 (Nix 2026-12-10): Punch and Grab out of CAT's Optional Bonus window. Chris's Premades 2.1.9's activity as exported:
+// id grapplerPunchGrb, midiProperties.identifier, roll macros attackRider + grapple. Only attackRider comes off.
+{
+    syd.flags['nix-module'].brawl = true;
+    game.users.filter = fn => [{id: 'gm', isGM: true}].filter(fn);
+    const pg = {id: 'grapplerPunchGrb', name: 'Punch and Grab', type: 'save', midiProperties: {identifier: 'punch-and-grab'},
+        flags: {cat: {macros: {roll: [{source: 'chris-premades', rules: 'all', identifier: 'attackRider'}, {source: 'chris-premades', rules: 'all', identifier: 'grapple'}]}}}};
+    const g = mkFeat('Grappler', [pg]);
+    // raw export shape (activities as an object) too
+    assert.deepEqual(B.punchGrabRiderUpdate({system: {activities: {grapplerPunchGrb: {...pg, _id: 'grapplerPunchGrb', id: undefined}}}}),
+        {'system.activities.grapplerPunchGrb.flags.cat.macros.roll': [{source: 'chris-premades', rules: 'all', identifier: 'grapple'}]}, 'object-shaped activities');
+    const upd = B.punchGrabRiderUpdate(g);
+    assert.deepEqual(upd, {'system.activities.grapplerPunchGrb.flags.cat.macros.roll': [{source: 'chris-premades', rules: 'all', identifier: 'grapple'}]},
+        'attackRider off, grapple kept');
+    // Runtime self-heal: his attack (pre-attack) takes it off, once, and tells the GM; then nothing more to do.
+    g.isOwner = true;
+    g.update = async u => { log('update', u); pg.flags.cat.macros.roll = u['system.activities.grapplerPunchGrb.flags.cat.macros.roll']; };
+    const items = syd.items;
+    syd.items = [g];
+    calls.length = 0;
+    await run('midi-qol.premades.preAttackRollConfig', {actor: syd, targets: {first: () => tVina}});
+    await sleep(20);
+    assert.equal(calls.filter(c => c[0] === 'update').length, 1, 'self-heal update');
+    assert.ok(calls.some(c => c[0] === 'chat' && /Punch and Grab was back/.test(c[1])), 'GM told');
+    assert.equal(B.punchGrabRiderUpdate(g), null, 'idempotent: nothing left to take off');
+    calls.length = 0;
+    await run('midi-qol.premades.preAttackRollConfig', {actor: syd, targets: {first: () => tVina}});
+    await sleep(20);
+    assert.equal(calls.filter(c => c[0] === 'update').length, 0, 'second attack: no update');
+    // The after-hit popup still rolls Punch and Grab (its grapple macro does the grapple).
+    assert.equal(B.grappleActivity(fist, g), pg, 'popup grapple = Punch and Grab without the rider ref');
+    // Not marked: left alone.
+    pg.flags.cat.macros.roll.push({source: 'chris-premades', rules: 'all', identifier: 'attackRider'});
+    syd.flags['nix-module'].brawl = false;
+    await run('midi-qol.premades.preAttackRollConfig', {actor: syd, targets: {first: () => tVina}});
+    await sleep(20);
+    assert.equal(calls.filter(c => c[0] === 'update').length, 0, 'unmarked actor ignored');
+    syd.items = items;
+}
 console.log('brawl v14 tests: all passed');

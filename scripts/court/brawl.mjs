@@ -198,7 +198,40 @@ export async function crusherMove(attackerToken, targetToken) {
 }
 
 // Grappler (2024): advantage on attacks against a creature he's grappling (Chris's Premades' grappling effect).
+// 1.8.0 (Nix 2026-12-10, Sydmore v14): Grappler's "Punch and Grab" (Chris's Premades 2) carries the generic
+// attackRider macro, which puts it in CAT's Optional Bonus damage window on every unarmed hit; ticking it there only
+// spends the use and rolls, and the grapple is already in Nix Fix's after-hit popup. The ref comes off the activity
+// (its "grapple" macro stays: activityPreItemRoll, it does the grapple when Nix Fix rolls the activity). Sydmore's
+// fixes (v14) do it; a Medkit re-apply brings it back, so his attack takes it off again before its damage.
+const PG_ID = 'punch-and-grab';
+const actsOf = item => { const a = item?.system?.activities; return a ? (a.contents ?? Object.values(a)) : []; };
+export function punchGrabActivities(grappler) {
+    return actsOf(grappler).filter(a => a && (a.midiProperties?.identifier === PG_ID || a.identifier === PG_ID || /punch and grab/i.test(a.name ?? '')));
+}
+const isRider = m => m?.source === 'chris-premades' && m?.identifier === 'attackRider';
+// {'system.activities.<id>.flags.cat.macros.roll': [...]} without the attackRider ref, or null when none is left (pure).
+export function punchGrabRiderUpdate(grappler) {
+    const upd = {};
+    for (const a of punchGrabActivities(grappler)) {
+        const roll = a.flags?.cat?.macros?.roll;
+        if (Array.isArray(roll) && roll.some(isRider)) upd['system.activities.' + (a.id ?? a._id) + '.flags.cat.macros.roll'] = roll.filter(m => !isRider(m));
+    }
+    return Object.keys(upd).length ? upd : null;
+}
+const healing = new Set();
+function healPunchGrab(actor) {
+    const g = featsOf(actor).grapple;
+    const upd = g && punchGrabRiderUpdate(g);
+    if (!upd || healing.has(g.uuid) || !g.isOwner) return;
+    healing.add(g.uuid);
+    g.update(upd).then(() => ChatMessage.create({whisper: game.users.filter(u => u.isGM).map(u => u.id),
+        content: '<b>Grappler (Nix Fix):</b> Punch and Grab was back in ' + esc(actor.name) + '\'s Optional Bonus window (a Medkit apply?). Taken out again; the grapple stays in the after-hit popup.'}))
+        .catch(err => console.error(TITLE + ' | Punch and Grab', err)).finally(() => healing.delete(g.uuid));
+}
 function onPreAttackConfig(wf) {
+    try {
+        if (isCat() && marked(wf?.actor)) healPunchGrab(wf.actor);
+    } catch (err) { console.error(TITLE + ' | Punch and Grab', err); }
     try {
         if (isCat() || !marked(wf?.actor) || !featsOf(wf.actor).grapple) return;
         const t = wf.targets?.first?.();

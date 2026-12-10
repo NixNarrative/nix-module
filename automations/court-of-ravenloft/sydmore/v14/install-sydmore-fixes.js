@@ -107,8 +107,25 @@ async function fixOne(actor) {
                     await f.update({'flags.cat.macros.roll': roll.filter(m => !isCrusherMacro(m))});
                     off = true;
                 }
+                // 1.8.0 (Nix 2026-12-10): Grappler's Punch and Grab is in CAT's Optional Bonus window on every unarmed hit
+                // (Chris's Premades 2's generic attackRider macro on the activity); ticking it only spends the use. The grapple
+                // is in the after-hit popup, so the attackRider ref comes off; its "grapple" macro stays (the popup rolls the
+                // activity). Runtime brawl.mjs takes it off again if a Medkit apply brings it back.
+                let pgOff = false, pgFound = false;
+                if (id === 'grappler') {
+                    const isRider = m => m?.source === 'chris-premades' && m?.identifier === 'attackRider';
+                    const acts = f.system.activities?.contents ?? Object.values(f.system.activities ?? {});
+                    const pgs = acts.filter(a => a?.midiProperties?.identifier === 'punch-and-grab' || a?.identifier === 'punch-and-grab' || /punch and grab/i.test(a?.name ?? ''));
+                    pgFound = pgs.length > 0;
+                    const upd = {};
+                    for (const a of pgs) {
+                        const r = a.flags?.cat?.macros?.roll;
+                        if (Array.isArray(r) && r.some(isRider)) upd['system.activities.' + a.id + '.flags.cat.macros.roll'] = r.filter(m => !isRider(m));
+                    }
+                    if (Object.keys(upd).length) { await f.update(upd); pgOff = true; }
+                }
                 const fromCpr = off || cprRuns(f);
-                const hasAct = idf => !!f.system.activities?.find?.(a => a.identifier === idf);
+                const hasAct = idf => !!f.system.activities?.find?.(a => a.identifier === idf || a.midiProperties?.identifier === idf);
                 brawl = true;
                 lines.push(n + ': ' + ({
                     crusher: 'move 5 ft (you place it, once per turn) in the one after-hit popup; a critical hit gives attacks against the target advantage until his next turn, automatically'
@@ -117,13 +134,14 @@ async function fixOne(actor) {
                         + '; advantage against the creature he grapples: ' + (fromCpr ? 'Chris\'s Premades 2.' : '<b>not automated</b>.'),
                     tavernBrawler: 'push 5 ft (once per turn) in the one after-hit popup; rerolling 1s: ' + (fromCpr ? 'Chris\'s Premades 2.' : 'the sheet\'s own Enhanced Unarmed Strike.')
                 })[id] + (off ? ' (Chris\'s Premades 2\'s "move the target?" prompt switched off)' : '')
+                    + (pgFound ? ' Punch and Grab is out of the Optional Bonus damage window' + (pgOff ? ' (taken out now)' : ' (already out)') + '; the grapple is in the after-hit popup.' : '')
                     + (fromCpr ? '' : ' <i>Apply it in the Medkit (Chris\'s Premades 2), then re-run these fixes.</i>'));
             } else if (/^mage slayer\b/i.test(n)) {
                 lines.push(n + ': built in (see Mage Slayer below).');
             } else lines.push(n + ': ' + (cprRuns(f) ? 'Chris\'s Premades 2 runs it.' : 'sheet only (no automation needed or none built).'));
         }
         await actor.update({['flags.' + MOD + '.brawl']: brawl});
-        if (brawl) lines.push('<b>One popup per hit:</b> push (Tavern Brawler or Crusher) <i>or</i> grapple (Grappler), shown in the Baleful Interdict window when that opens too. Re-applying Crusher in the Medkit brings its own prompt back: re-run these fixes after.');
+        if (brawl) lines.push('<b>One popup per hit:</b> push (Tavern Brawler or Crusher) <i>or</i> grapple (Grappler), shown in the Baleful Interdict window when that opens too. Re-applying Crusher or Grappler in the Medkit brings their prompts back (Crusher\'s "move the target?", Grappler\'s Punch and Grab in the Optional Bonus window): re-run these fixes after.');
         report.push('Feats: ' + (lines.length ? '<ul><li>' + lines.join('</li><li>') + '</li></ul>' : 'none on the sheet.'));
     }
 
@@ -295,6 +313,40 @@ async function fixOne(actor) {
             added.push(it.name);
         }
         if (added.length) report.push('<b>New button</b> (the item had no activity): ' + added.join(', ') + '.');
+
+        // ---- 1.8.0 (Nix 2026-12-10, Sydmore / Valintina / Lucian): one button per boon. D&D Beyond copied every
+        // boon he picked onto each "Interdict Boons: X" item (Valintina's Conflagrant Channel: an unnamed "Use",
+        // Dis's Onslaught, Bedevil, Conflagrant Channel), where Dayus has one. Each keeps one activity: the one Nix
+        // Fix's runtime picks (CAT / Chris's Premades / Nix Fix macros, then the one named for the boon, then an
+        // unnamed one). Removed: activities named after ANOTHER of his boons, and a spare unnamed duplicate.
+        // Anything else (an option's own second button, e.g. Acheron's Chain Pull / Grapple) is left alone.
+        {
+            const boonOpt = n => optName(String(n ?? '').replace(/^interdict boons:\s*/i, '')).toLowerCase();
+            const boonItems = actor.items.filter(i => /^interdict boons:\s*\S/i.test(i.name));
+            const others = new Set(boonItems.map(i => boonOpt(i.name)));
+            const hasMacro = a => !!a?.flags?.[MOD] && Object.keys(a.flags[MOD]).length > 0
+                || Object.values(a?.flags?.cat?.macros ?? {}).some(l => Array.isArray(l) && l.length)
+                || Object.values(a?.flags?.['chris-premades']?.macros ?? {}).some(l => Array.isArray(l) && l.length);
+            const trimmed = [];
+            for (const it of boonItems) {
+                const list = acts(it);
+                if (list.length < 2) continue;
+                const own = boonOpt(it.name);
+                const nameOf = a => String(a.name ?? '').trim();
+                const isOwn = a => !!nameOf(a) && boonOpt(nameOf(a)) === own;
+                const foreign = a => !!nameOf(a) && !isOwn(a) && others.has(boonOpt(nameOf(a)));
+                const mine = list.filter(a => !foreign(a));
+                const keep = mine.find(a => hasMacro(a) && isOwn(a)) ?? mine.find(hasMacro) ?? mine.find(isOwn) ?? mine.find(a => !nameOf(a)) ?? mine[0];
+                if (!keep) continue;
+                // Spare: unnamed / same-boon duplicates of the keeper; other buttons of this option stay.
+                const spare = mine.filter(a => a.id !== keep.id && (!nameOf(a) || isOwn(a)) && !hasMacro(a));
+                const drop = list.filter(a => foreign(a)).concat(spare);
+                if (!drop.length) continue;
+                await it.update(Object.fromEntries(drop.map(a => ['system.activities.-=' + a.id, null])));
+                trimmed.push(it.name + ' (' + drop.length + ' removed: ' + drop.map(a => nameOf(a) || 'unnamed').join(', ') + ')');
+            }
+            if (trimmed.length) report.push('One button per boon (D&D Beyond had copied the other boons onto each): ' + trimmed.join('; ') + '.');
+        }
         if (bare.length) report.push('No activity (left as text): ' + bare.join(', ') + '.');
 
         // Invoke Hell use: one, back on a short or long rest, shared by the options (characters and captains).
@@ -331,7 +383,7 @@ async function fixOne(actor) {
         if (hsAct) {
             await hs.update({['system.activities.' + hsAct.id + '.flags.' + MOD + '.court']: 'honeySweet', ['system.activities.' + hsAct.id + '.effects']: [],
                 ['system.activities.' + hsAct.id + '.range']: {units: 'self'}, ['system.activities.' + hsAct.id + '.target.affects']: {type: 'self'}});
-            report.push('Invoke Hell: Honey-Sweet Blades: click it; for 1 minute his weapon attacks against a creature carrying his seal have advantage, and a hit is a critical hit.');
+            report.push('Invoke Hell: Honey-Sweet Blades: click it; his next weapon attack against a creature carrying his seal has advantage, and a hit is a critical hit; it ends after that hit (1 minute at most).');
         }
         const tc = actor.items.find(i => /^invoke hell:\s*turncoat$/i.test(i.name));
         const tcAct = tc && (acts(tc).find(a => a.type === 'save') ?? acts(tc)[0]);
@@ -493,6 +545,39 @@ async function fixOne(actor) {
         }
         report.push(fixedSd.length ? 'Soul\'s Doom: its activity now puts a "Soul\'s Doom" effect on the target (on ' + fixedSd.join(', ') + '); while it\'s on, every damage the creature takes gets +' + actor.system.attributes.prof + ' (engine) for 1 minute.'
             : 'Soul\'s Doom: not on the sheet.');
+    }
+    // 1.8.0 (Nix 2026-12-10): Hellish Frenzy did nothing on v14 (its D&D Beyond activity targeted everyone within 30 ft
+    // and applied nothing). The activity now targets him and applies "Hellish Frenzy" (speed x2, +2 AC; the extra attack
+    // is text), costs a seal + the turn's Interdict Boons use, and is marked for Nix Fix's start-of-turn offer
+    // (illrigger-spells.mjs): within 30 ft of a creature carrying his seal, the GM is asked. Ends at his next turn's start.
+    {
+        const hf = actor.items.find(i => /^interdict boons:\s*hellish frenzy$/i.test(i.name))
+            ?? actor.items.find(i => (i.system.activities?.contents ?? []).some(a => /^hellish frenzy$/i.test((a.name ?? '').trim())));
+        const hfAct = hf && ((hf.system.activities?.contents ?? []).find(a => /^hellish frenzy$/i.test((a.name ?? '').trim()))
+            ?? (hf.system.activities?.contents ?? [])[0]);
+        if (hf && hfAct) {
+            const effData = {name: 'Hellish Frenzy', img: hf.img || 'icons/magic/fire/flame-burning-skull-orange.webp', transfer: false,
+                description: 'Hellish Frenzy: speed doubled, +2 AC, one extra weapon attack when you take the Attack action. Ends at the start of your next turn.',
+                system: {changes: [{key: 'system.attributes.ac.bonus', type: 'add', value: '+2', priority: 20},
+                    {key: 'system.attributes.movement.multiplier', type: 'multiply', value: '2', priority: 20}]},
+                flags: {[MOD]: {hellishFrenzyEffect: true}, dae: {specialDuration: ['turnStart']}}};
+            let eff = hf.effects.find(e => e.flags?.[MOD]?.hellishFrenzyEffect);
+            if (!eff) [eff] = await hf.createEmbeddedDocuments('ActiveEffect', [effData]);
+            else await eff.update({system: effData.system, description: effData.description, 'flags.dae.specialDuration': ['turnStart']});
+            const seal = actor.items.find(i => ident(i) === 'balefulInterdict' || /^baleful interdict\b/i.test(i.name));
+            const pool = actor.items.find(i => /^interdict boons$/i.test(i.name));
+            const cons = [seal, pool].filter(Boolean).map(i => ({type: 'itemUses', target: i.id, value: '1', scaling: {}}));
+            await hf.update({
+                ['system.activities.' + hfAct.id + '.flags.' + MOD + '.hellishFrenzy']: true,
+                ['system.activities.' + hfAct.id + '.range']: {units: 'self', special: '', override: false},
+                ['system.activities.' + hfAct.id + '.target']: {prompt: false, override: false, affects: {type: 'self', count: '', choice: false, special: ''},
+                    template: {count: '', contiguous: false, stationary: false, type: '', size: '', width: '', height: '', units: 'ft'}},
+                ['system.activities.' + hfAct.id + '.effects']: [{_id: eff.id}],
+                ['system.activities.' + hfAct.id + '.consumption.targets']: cons,
+                ['system.activities.' + hfAct.id + '.consumption.spellSlot']: false
+            });
+            report.push('Hellish Frenzy: at the start of his turn, within 30 ft of a creature carrying his seal, you are asked; yes expends a seal and the turn\'s Interdict Boons use: speed doubled, +2 AC, one extra weapon attack, until the start of his next turn. Its button does the same (on him only).');
+        } else report.push('Hellish Frenzy: not on the sheet.');
     }
     // Unarmed Strike: his main attack, 1d8 bludgeoning (+ his ability modifier, added by dnd5e). Terrorizing Force
     // counts it (an unarmed strike is a melee weapon attack), so its extra damage lands on it too.

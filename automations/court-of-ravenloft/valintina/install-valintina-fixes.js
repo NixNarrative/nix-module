@@ -268,6 +268,40 @@ async function fixOne(actor) {
             added.push(it.name);
         }
         if (added.length) report.push('<b>New button</b> (the item had no activity): ' + added.join(', ') + '.');
+
+        // ---- 1.8.0 (Nix 2026-12-10, Sydmore / Valintina / Lucian): one button per boon. D&D Beyond copied every
+        // boon he picked onto each "Interdict Boons: X" item (Valintina's Conflagrant Channel: an unnamed "Use",
+        // Dis's Onslaught, Bedevil, Conflagrant Channel), where Dayus has one. Each keeps one activity: the one Nix
+        // Fix's runtime picks (CAT / Chris's Premades / Nix Fix macros, then the one named for the boon, then an
+        // unnamed one). Removed: activities named after ANOTHER of his boons, and a spare unnamed duplicate.
+        // Anything else (an option's own second button, e.g. Acheron's Chain Pull / Grapple) is left alone.
+        {
+            const boonOpt = n => optName(String(n ?? '').replace(/^interdict boons:\s*/i, '')).toLowerCase();
+            const boonItems = actor.items.filter(i => /^interdict boons:\s*\S/i.test(i.name));
+            const others = new Set(boonItems.map(i => boonOpt(i.name)));
+            const hasMacro = a => !!a?.flags?.[MOD] && Object.keys(a.flags[MOD]).length > 0
+                || Object.values(a?.flags?.cat?.macros ?? {}).some(l => Array.isArray(l) && l.length)
+                || Object.values(a?.flags?.['chris-premades']?.macros ?? {}).some(l => Array.isArray(l) && l.length);
+            const trimmed = [];
+            for (const it of boonItems) {
+                const list = acts(it);
+                if (list.length < 2) continue;
+                const own = boonOpt(it.name);
+                const nameOf = a => String(a.name ?? '').trim();
+                const isOwn = a => !!nameOf(a) && boonOpt(nameOf(a)) === own;
+                const foreign = a => !!nameOf(a) && !isOwn(a) && others.has(boonOpt(nameOf(a)));
+                const mine = list.filter(a => !foreign(a));
+                const keep = mine.find(a => hasMacro(a) && isOwn(a)) ?? mine.find(hasMacro) ?? mine.find(isOwn) ?? mine.find(a => !nameOf(a)) ?? mine[0];
+                if (!keep) continue;
+                // Spare: unnamed / same-boon duplicates of the keeper; other buttons of this option stay.
+                const spare = mine.filter(a => a.id !== keep.id && (!nameOf(a) || isOwn(a)) && !hasMacro(a));
+                const drop = list.filter(a => foreign(a)).concat(spare);
+                if (!drop.length) continue;
+                await it.update(Object.fromEntries(drop.map(a => ['system.activities.-=' + a.id, null])));
+                trimmed.push(it.name + ' (' + drop.length + ' removed: ' + drop.map(a => nameOf(a) || 'unnamed').join(', ') + ')');
+            }
+            if (trimmed.length) report.push('One button per boon (D&D Beyond had copied the other boons onto each): ' + trimmed.join('; ') + '.');
+        }
         if (bare.length) report.push('No activity (left as text): ' + bare.join(', ') + '.');
 
         // Invoke Hell use: one, back on a short or long rest, shared by the options (characters and captains).
@@ -304,7 +338,7 @@ async function fixOne(actor) {
         if (hsAct) {
             await hs.update({['system.activities.' + hsAct.id + '.flags.' + MOD + '.court']: 'honeySweet', ['system.activities.' + hsAct.id + '.effects']: [],
                 ['system.activities.' + hsAct.id + '.range']: {units: 'self'}, ['system.activities.' + hsAct.id + '.target.affects']: {type: 'self'}});
-            report.push('Invoke Hell: Honey-Sweet Blades: click it; for 1 minute his weapon attacks against a creature carrying his seal have advantage, and a hit is a critical hit.');
+            report.push('Invoke Hell: Honey-Sweet Blades: click it; his next weapon attack against a creature carrying his seal has advantage, and a hit is a critical hit; it ends after that hit (1 minute at most).');
         }
         const tc = actor.items.find(i => /^invoke hell:\s*turncoat$/i.test(i.name));
         const tcAct = tc && (acts(tc).find(a => a.type === 'save') ?? acts(tc)[0]);
@@ -430,6 +464,17 @@ async function fixOne(actor) {
     const en = findAct(/enervating spell/i, /invoke hell/i);
     report.push(await mark(en, 'enervating', {noEffects: true, extra: {'activation.type': 'special'}})
         ? 'Enervating Spell (1/day): click it to arm (1 minute); her next damaging illrigger spell of 1st level+ spends a seal and makes its targets vulnerable (resistance/immunity ignored).' : '<b>Enervating Spell not found.</b>');
+    // 1.8.0 (Nix 2026-12-10, v14): Mote of Hell did its damage on the cast. On v14 the cast keeps its area and Wis save
+    // (Blinded on a failure) with no damage; Nix Fix deals it on turns (illrigger-spells.mjs): 3d6 necrotic to a creature
+    // starting its turn inside, Wis save or 3d6 psychic to one ending its turn inside, with a darkness animation on the area.
+    if (globalThis.cat?.utils) {
+        const mote = actor.items.find(i => i.type === 'spell' && /^mote of hell$/i.test(i.name));
+        const ma = mote && (mote.system.activities?.contents ?? []).find(a => a.type === 'save');
+        if (ma) {
+            await mote.update({['system.activities.' + ma.id + '.damage.parts']: [], ['system.activities.' + ma.id + '.flags.' + MOD + '.court']: 'moteOfHell'});
+            report.push('Mote of Hell: the cast places the area and its Wis save blinds (no damage on the cast). Start of a turn inside: 3d6 necrotic. End of a turn inside: Wis save or 3d6 psychic. Ends with her concentration.');
+        } else report.push('Mote of Hell: not on the sheet.');
+    }
     const vt = find(null, /^vile transmogrification/i);
     if (vt) {
         const seals = findAct(/regaining seals/i, /vile/i), slots = findAct(/regaining spell slots/i, /vile/i);

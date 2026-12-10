@@ -230,20 +230,59 @@ async function markedForDeath(wf) {
         duration: {turns: 1}, changes: [{key: 'flags.midi-qol.advantage.attack.all', mode: OV(), value: '1', priority: 20}],
         flags: {dae: {specialDuration: ['1Attack']}, [MODULE_ID]: {transient: true}}}]));
 }
+// Strike from the Dark: once per turn, a weapon hit (melee or ranged: Nix's call, 2026-11-12; RAW melee)
+// with advantage on an interdicted creature. Returns {n, lvl, type} or null.
+function strikeDarkPlan(wf, a) {
+    if (keyOf(a) !== 'dayus' || !wf?.hitTargets?.size || wf.item?.type !== 'weapon') return null;
+    const t = wf.hitTargets.first();
+    if (!(attackType(wf, 'meleeWeaponAttack') || attackType(wf, 'rangedWeaponAttack') || wf.activity?.type === 'attack')) return null;
+    if (darkTurn.get(a.uuid) === (turnKey() ?? 'x') || !t?.actor || !(sealsOf(t.actor, a).length > 0)) return null;
+    if (!(wf.advantage || wf.attackRoll?.options?.advantageMode > 0)) return null;
+    const lvl = lightAt(t);
+    const n = pb(a) + (lvl === 'bright' ? 0 : 1);
+    const type = wf.activity?.damage?.parts?.[0]?.types?.first?.() ?? Array.from(wf.activity?.damage?.parts?.[0]?.types ?? [])[0] ?? 'piercing';
+    return {n, lvl, type};
+}
+const darkText = p => '<b>Strike from the Dark:</b> +' + p.n + 'd4' + (p.lvl === 'bright' ? '' : ' (' + p.lvl + ': +1d4)') + '.';
+// 1.8.0 (Nix 2026-11-30, v14 manual dice): the d4s go INTO the weapon's damage roll (dnd5e.preRollDamageV2, as
+// Terrorizing Force on v13 in illrigger.mjs), so they are asked for in the same dice window as the weapon's dice
+// (CAT Manual Rolls on v14, Foundry's window on v13) and a crit doubles them. bonusDamage after the roll rolled
+// them digitally. dnd5e 6.1.1 basic-roll.mjs still calls preRoll<Hook>V2.
+function onPreRollDamage(config) {
+    try {
+        const activity = config?.subject;
+        const item = activity?.item, a = activity?.actor ?? item?.actor;
+        if (activity?.type !== 'attack' || item?.type !== 'weapon' || keyOf(a) !== 'dayus' || !Array.isArray(config.rolls)) return;
+        let wf;
+        try { wf = config.workflow ?? globalThis.MidiQOL?.Workflow?.getWorkflow?.(activity.uuid); } catch { wf = undefined; }
+        if (!wf || wf.nixStrikeDark || quiet(wf) || config.rolls.some(r => r?.options?.nixStrikeDark)) return;
+        const plan = strikeDarkPlan(wf, a);
+        if (!plan) return;
+        darkTurn.set(a.uuid, turnKey() ?? 'x');
+        wf.nixStrikeDark = {...plan, said: false};
+        const part = plan.n + 'd4[' + plan.type + ']';
+        const first = config.rolls[0];
+        if (first && Array.isArray(first.parts)) {
+            first.parts.push(part);
+            first.options = {...(first.options ?? {}), nixStrikeDark: true};
+        } else config.rolls.push({parts: [part], data: activity.getRollData?.() ?? {}, options: {type: plan.type, types: [plan.type], nixStrikeDark: true}});
+    } catch (err) { console.error(TITLE + ' | Strike from the Dark (damage roll)', err); }
+}
 async function dayusDamage(wf) {
     const a = wf.actor, lt = ltOf(a);
     if (keyOf(a) !== 'dayus' || !wf.hitTargets?.size || wf.item?.type !== 'weapon') return;
-    const t = wf.hitTargets.first();
-    // Strike from the Dark: once per turn, a weapon hit (melee or ranged: Nix's call, 2026-11-12; RAW melee)
-    // with advantage on an interdicted creature.
-    if ((attackType(wf, 'meleeWeaponAttack') || attackType(wf, 'rangedWeaponAttack') || wf.activity?.type === 'attack') && darkTurn.get(a.uuid) !== (turnKey() ?? 'x') && t?.actor && (sealsOf(t.actor, a).length > 0)
-        && (wf.advantage || wf.attackRoll?.options?.advantageMode > 0)) {
-        darkTurn.set(a.uuid, turnKey() ?? 'x');
-        const lvl = lightAt(t);
-        const n = pb(a) + (lvl === 'bright' ? 0 : 1);
-        const type = wf.activity?.damage?.parts?.[0]?.types?.first?.() ?? Array.from(wf.activity?.damage?.parts?.[0]?.types ?? [])[0] ?? 'piercing';
-        await cpr().workflowUtils.bonusDamage(wf, n + 'd4', {damageType: type});
-        await say(a, '<b>Strike from the Dark:</b> +' + n + 'd4' + (lvl === 'bright' ? '' : ' (' + lvl + ': +1d4)') + '.');
+    if (wf.nixStrikeDark) {
+        // Folded into the damage roll above: just say so, once.
+        if (!wf.nixStrikeDark.said) { wf.nixStrikeDark.said = true; await say(a, darkText(wf.nixStrikeDark)); }
+    } else {
+        // Fallback (the damage roll wasn't built through dnd5e's hook): added after the roll, as before.
+        const plan = strikeDarkPlan(wf, a);
+        if (plan) {
+            darkTurn.set(a.uuid, turnKey() ?? 'x');
+            wf.nixStrikeDark = {...plan, said: true};
+            await cpr().workflowUtils.bonusDamage(wf, plan.n + 'd4', {damageType: plan.type});
+            await say(a, darkText(plan));
+        }
     }
     // Piercer (if Chris's Premades doesn't run it): reroll the lowest piercing die once per turn; extra die on a crit.
     if (lt?.piercer) {
@@ -1003,6 +1042,7 @@ export function registerLieutenants() {
     if (!isCat()) Hooks.on('midi-qol.preambleComplete', onPreamble);
     Hooks.on('midi-qol.premades.postWaitForAttackRoll', onAttackRolled);
     Hooks.on(HOOKS.damageRollComplete, onDamageRolled);
+    Hooks.on('dnd5e.preRollDamageV2', onPreRollDamage);
     Hooks.on(HOOKS.attackRollComplete, onAttackComplete);
     Hooks.on(HOOKS.rollFinished, onRollFinished);
     Hooks.on('preCreateActiveEffect', onPreCreateEffect);

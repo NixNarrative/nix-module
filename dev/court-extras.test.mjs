@@ -3,10 +3,12 @@
 //  - Infernal Conduit (v13): range 5 ft / 30 with Unfettered; Harm heals him, Heal costs him.
 //  - Vengeful Shot (v13): ranged weapon picked without a prompt; asked when two fit. 1.7.4: the weapon's attack
 //    activity is rolled itself (no "choose an activity" window), at the target, with no Target Confirmation.
-//  - Honey-Sweet Blades: advantage effect at the preamble on a sealed target; the hit becomes a crit.
+//  - Honey-Sweet Blades: advantage effect at the preamble on a sealed target; the hit becomes a crit and ends it (1.8.0).
 //  - Hellsight: vision mode to truesight and back; Darkness's Blinded removed.
 //  - Terrorizing Force (v13): its die goes into the weapon's own damage formula (one Roll Resolution window).
-//  - Mage Slayer: a concentrating target gets the disadvantage effect.
+//  - Mage Slayer: a concentrating target gets the disadvantage effect. 1.8.0: on Midi's isDamaged, every damaged
+//    creature (multi-target save spell), not on 0 damage, not if not concentrating, once per creature per workflow;
+//    Petra's by flags.nix-module.mageSlayer (no lieutenant config).
 import assert from 'node:assert/strict';
 const clone = o => o === undefined ? o : JSON.parse(JSON.stringify(o));
 const setPath = (o, p, v) => { const ks = p.split('.'); let x = o; for (const k of ks.slice(0, -1)) x = (x[k] ??= {}); if (ks.at(-1).startsWith('-=')) delete x[ks.at(-1).slice(2)]; else x[ks.at(-1)] = v; };
@@ -152,6 +154,7 @@ const run = async (name, ...args) => { let r; for (const f of hooks[name] ?? [])
         assert.ok(l.effects.some(e => /advantage/.test(e.name)), 'advantage effect');
         await run('midi-qol.premades.postAttackRollComplete', wf);
         assert.ok(wf.isCritical && wf.attackRoll.crit, 'hit becomes a crit');
+        assert.ok(!l.effects.some(e => e.flags?.['nix-module']?.honeySweet), 'ends after that hit (1.8.0)');
     } else console.log('  (seal stub not recognised by sealsOf; Honey-Sweet preamble/crit not checked)');
 }
 // ---- Hellsight
@@ -193,15 +196,69 @@ const run = async (name, ...args) => { let r; for (const f of hooks[name] ?? [])
     await run('dnd5e.preRollDamageV2', loose);
     assert.deepEqual(loose.rolls[0].parts, ['1d8', '1d8[necrotic]']);
 }
-// ---- Mage Slayer: concentration breaker
+// ---- Mage Slayer: concentration breaker (1.8.0: Midi's isDamaged, per damaged creature; Petra by actor flag)
+const msEffects = a => a.effects.filter(e => e.name === 'Mage Slayer: concentration');
+const damaged = (tok, workflow, hp = 7, temp = 0) => run('midi-qol.isDamaged', tok, {workflow, item: workflow.item, ditem: {hpDamage: hp, tempDamage: temp}, damageItem: {hpDamage: hp, tempDamage: temp}});
 {
+    // Valintina (lieutenant config) still works
     const v = mkActor('Valintina2'), t = mkActor('Caster', {disp: 1});
     const ms = mkItem(v, {name: 'Mage Slayer', type: 'feat', system: {}});
     v.flags['nix-module'] = {court: {key: 'valintina', mageSlayer: ms.id}};
     t.statuses.add('concentrating');
-    await run('midi-qol.premades.preDamageRollComplete', {id: 'wf9', actor: v, activity: {type: 'attack'}, hitTargets: new Set([t.token.object]), targets: new Set([t.token.object])});
-    const eff = t.effects.find(e => e.name === 'Mage Slayer: concentration');
+    await damaged(t.token.object, {id: 'wf9', actor: v, activity: {type: 'attack'}, item: {type: 'weapon'}});
+    const eff = msEffects(t)[0];
     assert.ok(eff, 'disadvantage effect on the concentrating target');
     assert.equal(eff.changes[0].key, 'flags.midi-qol.disadvantage.concentration');
+    assert.deepEqual(eff.flags.dae.specialDuration, ['isSave.con', 'isConcentrationSave'], 'goes after its next Con / concentration save (v13 + v14)');
+    assert.equal(eff.flags['nix-module'].mageSlayer, 'wf9');
+}
+{
+    // Petra: no lieutenant config, flags.nix-module.mageSlayer from her fixes
+    const p = mkActor('Petra', {disp: 1});
+    const ms = mkItem(p, {name: 'Mage Slayer', type: 'feat', system: {uses: {max: '1', spent: 0}}});
+    const foes = ['Mage A', 'Mage B', 'Mage C'].map(n => mkActor(n));
+    for (const f of foes) f.statuses.add('concentrating');
+    const plain = mkActor('Soldier');
+    const spell = {id: 'wfP1', actor: p, item: {type: 'spell'}, activity: {type: 'save'}};
+    // Without the flag: nothing (a Mage Slayer feat by name isn't enough)
+    await damaged(foes[0].token.object, spell);
+    assert.equal(msEffects(foes[0]).length, 0, 'no flag: Nix Fix leaves her Mage Slayer alone');
+    p.flags['nix-module'] = {mageSlayer: ms.id};
+    spell.nixMageSlayer = undefined;
+    // multi-target save spell: every damaged concentrating creature, not only the first
+    for (const f of foes) await damaged(f.token.object, spell);
+    assert.deepEqual(foes.map(f => msEffects(f).length), [1, 1, 1], 'all three damaged casters get it');
+    // not concentrating: nothing
+    await damaged(plain.token.object, spell);
+    assert.equal(msEffects(plain).length, 0, 'not concentrating: nothing');
+    // once per creature per workflow (Midi calls isDamaged again for the "other damage" list)
+    await damaged(foes[1].token.object, spell, 3);
+    assert.equal(msEffects(foes[1]).length, 1, 'once per creature per workflow');
+    // 0 damage (all resisted / saved for none): nothing
+    const zero = mkActor('Mage D'); zero.statuses.add('concentrating');
+    await damaged(zero.token.object, {id: 'wfP2', actor: p, item: {type: 'spell'}, activity: {type: 'save'}}, 0, 0);
+    assert.equal(msEffects(zero).length, 0, '0 damage: nothing');
+    // temp HP only: only when Midi checks concentration on temp HP damage
+    await damaged(zero.token.object, {id: 'wfP3', actor: p, item: {type: 'spell'}, activity: {type: 'save'}}, 0, 5);
+    assert.equal(msEffects(zero).length, 0, 'temp HP only, Midi not checking it: nothing');
+    globalThis.MidiQOL.configSettings = () => ({tempHPDamageConcentrationCheck: true});
+    await damaged(zero.token.object, {id: 'wfP4', actor: p, item: {type: 'spell'}, activity: {type: 'save'}}, 0, 5);
+    assert.equal(msEffects(zero).length, 1, 'temp HP only, Midi checking it: yes');
+    delete globalThis.MidiQOL.configSettings;
+    // a new workflow (her next spell) on a creature still carrying the effect: once per workflow, not once ever
+    await damaged(foes[0].token.object, {id: 'wfP5', actor: p, item: {type: 'spell'}, activity: {type: 'save'}});
+    assert.equal(msEffects(foes[0]).length, 2, 'next workflow: a new effect');
+    // herself: never
+    p.statuses.add('concentrating');
+    await damaged(p.token.object, {id: 'wfP6', actor: p, item: {type: 'spell'}, activity: {type: 'save'}});
+    assert.equal(msEffects(p).length, 0, 'not on herself');
+    // healing (negative hpDamage) is isHealed in Midi; even if passed here, nothing
+    const healed = mkActor('Mage E'); healed.statuses.add('concentrating');
+    await damaged(healed.token.object, {id: 'wfP7', actor: p, item: {type: 'spell'}, activity: {type: 'heal'}}, -5);
+    assert.equal(msEffects(healed).length, 0, 'healing: nothing');
+    // Guarded Mind through the flag
+    assert.equal(await api.guardedMind(p, {total: 8, options: {target: 14}}, 'int'), 6, 'Guarded Mind: Petra, by the flag');
+    assert.equal(ms.system.uses.spent, 1, 'her use spent');
+    assert.equal(X.mageSlayerItem(p), ms);
 }
 console.log('court extras: all passed');

@@ -11,6 +11,7 @@
 //     shared "Sorcerer core (2024)" (v14 copy); this one no longer writes them
 //   - Mantle of Flame (starts/ends with Innate Sorcery) + Phoenix Spark
 //   - Hold Monster / Hold Person: end-of-turn Wisdom save with the live DC
+//   - (1.8.0) Shadowfell Shard: its macro (bangiras/v14/shadowfell-shard-embedded.js, read from the module)
 //  Also: converts his stored ATL.* light/sight keys to token.*, removes the
 //  inert v13 copies of these macros (flags.chris-premades), and reports what
 //  is left for later (Counterspell + Ring: Shift Spell wait for the world
@@ -115,352 +116,9 @@ const sandEnd = async () => {
     await Sequencer.EffectManager.endEffects({name: 'Sand Shroud ' + document.parent.id});
 };
  
-// ---- Shared bits for the Metamagic options (pasted into each macro) ---------------
-// (Kept as plain text so every macro stays self-contained.)
-const MM_SHARED = `
-    const getEffect = (a, id) => (actorUtils.getEffectByIdentifier ?? documentUtils.getEffectByIdentifier)(a, id);
-    const refundAndClear = async (me, primedId, why) => {
-        const primed = getEffect(me, primedId);
-        if (primed) await documentUtils.deleteDocument(primed);
-        const points = me.items.find(i => i.type === 'feat' && i.name.toLowerCase().trim() === 'sorcery points');
-        const cost = Number(workflow.activity?.consumption?.targets?.[0]?.value ?? 0);
-        if (points && cost && (points.system.uses?.spent ?? 0) >= cost) {
-            await documentUtils.update(points, {'system.uses.spent': points.system.uses.spent - cost});
-        }
-        ui.notifications.info(workflow.item.name + ': ' + why + ' Sorcery Points refunded.');
-    };
-    const castableSpells = (me) => {
-        const slots = Object.entries(me.system.spells ?? {})
-            .filter(([key, slot]) => (slot?.value ?? 0) > 0)
-            .map(([key, slot]) => key === 'pact' ? Number(slot.level ?? 0) : Number(key.replace('spell', '')))
-            .filter(n => n > 0);
-        const maxSlot = Math.max(0, ...slots);
-        const seen = new Set();
-        return me.items.filter(s => {
-            if (s.type !== 'spell') return false;
-            const lvl = s.system.level ?? 0;
-            const method = s.system.method ?? s.system.preparation?.mode;
-            const ok = lvl === 0 || ['atwill', 'innate'].includes(method)
-                || (s.system.uses?.max && (s.system.uses.value ?? 0) > 0 && method !== 'spell')
-                || maxSlot >= lvl;
-            if (!ok) return false;
-            const key = s.name + '|' + lvl;
-            if (seen.has(key)) return false;
-            seen.add(key);
-            return true;
-        });
-    };
-`;
-// Builds a Metamagic item macro: shared helpers + the option's own body.
-const mmMacro = (header, body) => header + '\nreturn await (async () => {' + MM_SHARED + body + '\n})();\n';
- 
-const HEIGHTENED = mmMacro(`// HEIGHTENED SPELL (2024), v14 / CAT. Item macro: roll / itemRollFinished / 50.
-// Target the creature(s), click Heightened Spell (2 SP), pick a save spell; it's cast now.
-// Before anyone saves, pick one of its targets: disadvantage on its saves against that
-// spell until the spell stops affecting it. Cancelling refunds the points.
-// marker: heightenedSpellPrimed`, `
-    const PRIMED = 'heightenedSpellPrimed';
-    const me = workflow.actor;
-    const title = workflow.item.name;
-    const old = getEffect(me, PRIMED);
-    if (old) await documentUtils.deleteDocument(old);
- 
-    // Carried by the primed effect. roll / actorPreambleComplete / 40.
-    const onCast = async () => {
-        if (workflow.item?.type !== 'spell') return;
-        const forcesSave = workflow.saveActivity || workflow.activity?.type === 'save' || workflow.activity?.save;
-        if (!forcesSave) return;                       // not a save spell: stay primed
-        const primed = document;
-        const targets = Array.from(workflow.targets ?? []).filter(t => t.actor);
-        if (!targets.length) return;
-        await documentUtils.deleteDocument(primed);
-        let pick = targets[0].document;
-        if (targets.length > 1) {
-            const chosen = await dialogUtils.selectTargetDialog(primed.name,
-                'Which target has disadvantage on its saves against ' + workflow.item.name + '?',
-                targets.map(t => t.document), {skipDeadAndUnconscious: false, displayDistance: false});
-            // CAT returns {result, skip} (older: [result, skip]); the result is a TokenDocument.
-            const raw = chosen?.result !== undefined ? chosen.result : (Array.isArray(chosen) ? chosen[0] : chosen);
-            pick = raw?.document ?? raw;
-        }
-        if (!pick?.actor) return;
- 
-        // On the target's effect. document = that effect, actor = the target.
-        const situational = async () => {
-            const h = document.flags.world?.heightenedTarget;
-            if (!h) return;
-            const src = workflowUtils.getSaveSource?.(config);
-            const fromItem = src?.item?.uuid;
-            if (fromItem ? fromItem === h.spellUuid : h.firstSaveOpen) options.disadvantage = true;
-        };
-        const post = async () => {
-            const effect = document;
-            const h = effect.flags.world?.heightenedTarget;
-            if (!h) return;
-            if (h.firstSaveOpen) await documentUtils.update(effect, {'flags.world.heightenedTarget.firstSaveOpen': false});
-            await genericUtils.sleep(1500);                       // let Midi apply or remove the spell's effects
-            const holder = effect.parent;
-            if (!holder?.effects.get(effect.id)) return;
-            const lingering = holder.effects.some(e => e.id !== effect.id
-                && (e.origin === h.spellUuid || String(e.origin ?? '').startsWith(h.spellUuid + '.')));
-            if (!lingering) await documentUtils.deleteDocument(effect);
-        };
-        const turnEnd = async () => {
-            const effect = document;
-            const h = effect.flags.world?.heightenedTarget;
-            if (!h || h.firstSaveOpen) return;
-            const holder = effect.parent;
-            const lingering = holder.effects.some(e => e.id !== effect.id
-                && (e.origin === h.spellUuid || String(e.origin ?? '').startsWith(h.spellUuid + '.')));
-            if (!lingering) await documentUtils.deleteDocument(effect);
-        };
-        const m = (name, event, pass, fn) => ({name, event, pass, macros: [{priority: 50, macro: 'return await (' + fn.toString() + ')();'}]});
-        await effectUtils.createEffects(pick.actor, [{
-            name: 'Heightened: ' + workflow.item.name,
-            img: primed.img,
-            origin: workflow.item.uuid,
-            duration: {value: 60, units: 'seconds'},
-            description: 'Disadvantage on saving throws against ' + workflow.item.name + '.',
-            flags: {
-                world: {heightenedTarget: {spellUuid: workflow.item.uuid, firstSaveOpen: true}},
-                cat: {identifier: 'heightenedSpellTarget', embeddedMacros: [
-                    m('Heightened save', 'save', 'actorSituational', situational),
-                    m('Heightened save end', 'save', 'actorPost', post),
-                    m('Heightened turn check', 'combat', 'actorTurnEnd', turnEnd)
-                ]}
-            }
-        }]);
-        await ChatMessage.create({speaker: ChatMessage.getSpeaker({actor: workflow.actor}),
-            content: '<b>Heightened Spell:</b> ' + pick.name + ' has disadvantage on saves against ' + workflow.item.name + '.'});
-    };
- 
-    await effectUtils.createEffects(me, [{
-        name: 'Heightened Spell (primed)',
-        img: workflow.item.img,
-        origin: workflow.item.uuid,
-        duration: {value: 1, units: 'rounds'},
-        description: 'The next spell he casts that forces a saving throw is Heightened.',
-        flags: {cat: {identifier: PRIMED, embeddedMacros: [
-            {name: 'Heightened cast', event: 'roll', pass: 'actorPreambleComplete',
-                macros: [{priority: 40, macro: 'return await (' + onCast.toString() + ')();'}]}
-        ]}}
-    }]);
- 
-    // Sorcery Incarnate primes this as the SECOND option: don't cast.
-    if (me.getFlag('world', 'nixMetamagicPrimeOnly')) { await me.unsetFlag('world', 'nixMetamagicPrimeOnly'); return; }
- 
-    const spells = castableSpells(me)
-        .filter(s => s.system.activities?.some(a => a.type === 'save'))
-        .sort((a, b) => (a.system.level - b.system.level) || a.name.localeCompare(b.name));
-    if (!spells.length) return refundAndClear(me, PRIMED, 'no castable spells force a saving throw.');
-    const spell = await dialogUtils.selectDocumentDialog(title, 'Heighten which spell? (Only spells that force a saving throw are listed.)', spells,
-        {showSpellLevel: true, addNoneDocument: true});
-    if (!spell) return refundAndClear(me, PRIMED, 'no spell chosen.');
-    const use = spell.system.activities.find(a => a.type === 'save') ?? spell.system.activities.contents[0];
-    setTimeout(() => use?.use(), 250);`);
- 
-const TWINNED = mmMacro(`// TWINNED SPELL (2024), v14 / CAT. Item macro: roll / itemRollFinished / 50.
-// Target BOTH creatures, click Twinned Spell (1 SP), pick a spell that targets one more
-// creature when upcast; it's cast on both. One target only: you're asked for the second.
-// marker: twinnedSpellPrimed`, `
-    const PRIMED = 'twinnedSpellPrimed';
-    const me = workflow.actor;
-    const title = workflow.item.name;
-    const old = getEffect(me, PRIMED);
-    if (old) await documentUtils.deleteDocument(old);
- 
-    // Carried by the primed effect. roll / actorPreambleComplete / 30.
-    // workflow.token / workflow.targets are Token placeables; CAT helpers want documents.
-    const onCast = async () => {
-        if (workflow.item?.type !== 'spell') return;
-        const primed = document;
-        const caster = workflow.token;
-        const casterActor = workflow.actor;
-        const refund = async (why) => {
-            await documentUtils.deleteDocument(primed);
-            const points = casterActor.items.find(i => i.type === 'feat' && i.name.toLowerCase().trim() === 'sorcery points');
-            if (points && (points.system.uses?.spent ?? 0) > 0) {
-                await documentUtils.update(points, {'system.uses.spent': Math.max(0, points.system.uses.spent - 1)});
-            }
-            ui.notifications.info('Twinned Spell: ' + why + ' Sorcery Point refunded.');
-        };
-        const activity = workflow.activity;
-        if (!caster) return refund('no token for the caster.');
-        await documentUtils.deleteDocument(primed);
- 
-        let targets = Array.from(workflow.targets ?? []).filter(t => t.actor);
-        if (targets.length < 2) {
-            const range = activity?.range ?? {};
-            const maxDistance = range.units === 'touch' ? 5 : (Number(range.value) > 0 ? Number(range.value) : Infinity);
-            const already = new Set(targets.map(t => t.document.uuid));
-            const dist = t => tokenUtils.getDistance(caster.document, t.document);
-            const candidates = canvas.tokens.placeables
-                .filter(t => t.actor && !already.has(t.document.uuid) && !t.document.hidden && t.id !== caster.id)
-                .filter(t => dist(t) <= maxDistance)
-                .sort((a, b) => dist(a) - dist(b));
-            if (!candidates.length) return refund('no second creature within range of ' + workflow.item.name + '.');
-            const chosen = await dialogUtils.selectTargetDialog('Twinned Spell',
-                'Only one creature was targeted. Choose the second target for ' + workflow.item.name + '.',
-                candidates.map(t => t.document), {skipDeadAndUnconscious: false, coverToken: caster.document, displayDistance: true});
-            // CAT returns {result, skip} (older: [result, skip]); the result is a TokenDocument.
-            const raw = chosen?.result !== undefined ? chosen.result : (Array.isArray(chosen) ? chosen[0] : chosen);
-            const pickDoc = raw?.document ?? raw;
-            const twin = pickDoc?.object;
-            if (!twin) return refund('no second target chosen.');
-            workflow.targets.add(twin);
-            if (workflow.hitTargets && !activity?.attack) workflow.hitTargets.add(twin);
-            twin.setTarget(true, {releaseOthers: false, groupSelection: true});
-            targets.push(twin);
-        }
-        await ChatMessage.create({speaker: ChatMessage.getSpeaker({actor: casterActor}),
-            content: '<b>Twinned Spell:</b> ' + workflow.item.name + ' is cast one level higher and targets <b>'
-                + targets.map(t => t.document.name).join('</b> and <b>') + '</b>.'});
-    };
- 
-    await effectUtils.createEffects(me, [{
-        name: 'Twinned Spell (primed)',
-        img: workflow.item.img,
-        origin: workflow.item.uuid,
-        duration: {value: 1, units: 'rounds'},
-        description: 'The next spell he casts can target one additional creature.',
-        flags: {cat: {identifier: PRIMED, embeddedMacros: [
-            {name: 'Twinned cast', event: 'roll', pass: 'actorPreambleComplete',
-                macros: [{priority: 30, macro: 'return await (' + onCast.toString() + ')();'}]}
-        ]}}
-    }]);
- 
-    if (me.getFlag('world', 'nixMetamagicPrimeOnly')) { await me.unsetFlag('world', 'nixMetamagicPrimeOnly'); return; }
- 
-    const TWINNABLE = /(additional|extra|one more) (creature|target|humanoid|beast|willing creature)/i;
-    const twinnable = s => TWINNABLE.test(String(s.system.description?.value ?? '').replace(/<[^>]+>/g, ' '));
-    const spells = castableSpells(me)
-        .filter(s => s.system.level > 0 && twinnable(s))
-        .sort((a, b) => (a.system.level - b.system.level) || a.name.localeCompare(b.name));
-    if (!spells.length) return refundAndClear(me, PRIMED, 'no castable spells can be twinned.');
-    const spell = await dialogUtils.selectDocumentDialog(title, 'Twin which spell? (Only spells that target an additional creature when upcast. Target both creatures before picking.)', spells,
-        {showSpellLevel: true, addNoneDocument: true});
-    if (!spell) return refundAndClear(me, PRIMED, 'no spell chosen.');
-    const use = spell.system.activities.contents[0];
-    setTimeout(() => use?.use(), 250);`);
- 
-const QUICKENED = mmMacro(`// QUICKENED SPELL (2024), v14 / CAT. Item macro: roll / itemRollFinished / 50.
-// Click Quickened Spell (2 SP), pick a 1-action spell; it's cast now. When it finishes,
-// the Bonus Action is marked used and the Action given back. Cancelling refunds.
-// marker: quickenedSpellPrimed`, `
-    const PRIMED = 'quickenedSpellPrimed';
-    const me = workflow.actor;
-    const title = workflow.item.name;
-    const old = getEffect(me, PRIMED);
-    if (old) await documentUtils.deleteDocument(old);
- 
-    // Carried by the primed effect. roll / actorRollFinished / 60.
-    const onDone = async () => {
-        if (workflow.item?.type !== 'spell') return;
-        if (workflow.activity?.activation?.type !== 'action') return;   // not a 1-action spell: stay primed
-        const primed = document;
-        const q = primed.flags.world?.quickened ?? {};
-        const a = workflow.actor;
-        await documentUtils.deleteDocument(primed);
-        try {
-            if (globalThis.MidiQOL?.hasUsedBonusAction && !MidiQOL.hasUsedBonusAction(a)) await MidiQOL.setBonusActionUsed(a);
-        } catch (e) { console.warn('Quickened Spell: could not mark the bonus action', e); }
-        const giveBack = async () => {
-            if (q.actionUsedBefore) return;
-            if (a.getFlag('midi-qol', 'actions')?.action) await MidiQOL.removeActionUsed(a);
-        };
-        await giveBack();
-        setTimeout(giveBack, 800);
-        await ChatMessage.create({speaker: ChatMessage.getSpeaker({actor: a}),
-            content: '<b>Quickened Spell:</b> ' + workflow.item.name + ' was cast as a Bonus Action.'});
-    };
- 
-    await effectUtils.createEffects(me, [{
-        name: 'Quickened Spell (primed)',
-        img: workflow.item.img,
-        origin: workflow.item.uuid,
-        duration: {value: 1, units: 'rounds'},
-        description: 'The next 1-action spell he casts takes a Bonus Action instead.',
-        flags: {
-            world: {quickened: {actionUsedBefore: !!me.getFlag('midi-qol', 'actions')?.action}},
-            cat: {identifier: PRIMED, embeddedMacros: [
-                {name: 'Quickened done', event: 'roll', pass: 'actorRollFinished',
-                    macros: [{priority: 60, macro: 'return await (' + onDone.toString() + ')();'}]}
-            ]}
-        }
-    }]);
- 
-    if (me.getFlag('world', 'nixMetamagicPrimeOnly')) { await me.unsetFlag('world', 'nixMetamagicPrimeOnly'); return; }
- 
-    const actionActivity = s => (s.system.activities?.contents ?? []).find(a => a.activation?.type === 'action');
-    const spells = castableSpells(me).filter(s => actionActivity(s))
-        .sort((a, b) => (a.system.level - b.system.level) || a.name.localeCompare(b.name));
-    if (!spells.length) return refundAndClear(me, PRIMED, 'no castable 1-action spells.');
-    const spell = await dialogUtils.selectDocumentDialog(title,
-        'Quicken which spell? (Spells that take 1 action. It will take your Bonus Action instead.)', spells,
-        {showSpellLevel: true, addNoneDocument: true});
-    if (!spell) return refundAndClear(me, PRIMED, 'no spell chosen.');
-    const use = actionActivity(spell);
-    setTimeout(() => use?.use(), 250);`);
- 
-// ---- Sorcery Incarnate: roll / actorRollFinished / 20 -------------------------------
-const incarnate = async () => {
-    const OPTIONS = {'heightened spell': 'heightenedSpellPrimed', 'twinned spell': 'twinnedSpellPrimed', 'quickened spell': 'quickenedSpellPrimed'};
-    const WAIT_MS = 20000;
-    const getEffect = (a, id) => (actorUtils.getEffectByIdentifier ?? documentUtils.getEffectByIdentifier)(a, id);
-    const me = workflow.actor;
-    const base = i => i.name.toLowerCase().replace(/^metamagic\s*[:\-–]\s*/, '').trim();
-    const first = workflow.item;
-    if (first?.type !== 'feat' || !OPTIONS[base(first)]) return;
-    if (me.getFlag('world', 'nixMetamagicPrimeOnly')) return;      // this IS the second option
-    if (!me.appliedEffects.find(e => /innate sorcery/i.test(e.name))) return;
- 
-    const points = me.items.find(i => i.type === 'feat' && i.name.toLowerCase().trim() === 'sorcery points');
-    const left = points?.system.uses?.value ?? 0;
-    const costOf = i => Number(i.system.activities?.contents?.[0]?.consumption?.targets?.find(t => t.type === 'itemUses')?.value ?? 0);
-    const choices = me.items.filter(i => i.type === 'feat' && OPTIONS[base(i)]
-        && base(i) !== base(first) && costOf(i) <= left && !getEffect(me, OPTIONS[base(i)]));
-    if (!choices.length) return;
- 
-    const userId = queryUtils.firstOwner(me, true) ?? game.user.id;
-    const second = await dialogUtils.selectDocumentDialog(document.name,
-        'Innate Sorcery is active. Add a second Metamagic option to this spell? (' + left + ' Sorcery Points left)',
-        choices, {addNoneDocument: true, userId});
-    if (!second) return;
-    const act = second.system.activities?.contents?.[0];
-    if (!act) return ui.notifications.warn('Sorcery Incarnate: ' + second.name + ' has no activity.');
-    await me.setFlag('world', 'nixMetamagicPrimeOnly', true);
-    try {
-        await act.use({}, {configure: false});
-        const id = OPTIONS[base(second)];
-        const start = Date.now();
-        while (!getEffect(me, id) && Date.now() - start < WAIT_MS) await genericUtils.sleep(250);
-    } finally {
-        if (me.getFlag('world', 'nixMetamagicPrimeOnly')) await me.unsetFlag('world', 'nixMetamagicPrimeOnly');
-    }
-    await ChatMessage.create({speaker: ChatMessage.getSpeaker({actor: me}),
-        content: '<b>Sorcery Incarnate:</b> ' + me.name + ' weaves ' + first.name + ' and ' + second.name + ' into one spell.'});
-};
- 
-// ---- Sorcerous Restoration: rest / actorShort / 50 ----------------------------------
-// actorShort fires on any rest; a long rest refills the points anyway.
-const restoration = async () => {
-    if (result?.type === 'long' || result?.longRest) return;
-    const feature = document;
-    const me = feature.parent;
-    if (feature.system.uses?.max && !(feature.system.uses.value > 0)) return;
-    const points = me.items.find(i => i.type === 'feat' && i.name.toLowerCase().trim() === 'sorcery points');
-    if (points && (points.system.uses?.spent ?? 0) <= 0) return;   // already full
-    const act = feature.system.activities?.contents?.[0];
-    if (!act) return;
-    const userId = queryUtils.firstOwner(me, true) ?? game.user.id;
-    const regain = Math.floor((me.classes?.sorcerer?.system.levels ?? 0) / 2);
-    const yes = await dialogUtils.confirm(feature.name,
-        'Short rest finished. Use ' + feature.name + ' to regain up to ' + (regain || 'some') + ' Sorcery Points? ('
-        + (points?.system.uses?.value ?? '?') + '/' + (points?.system.uses?.max ?? '?') + ' now)', {userId});
-    if (!yes) return;
-    await act.use({}, {configure: false});
-};
- 
+// (1.8.0: the old Heightened / Twinned / Quickened / Sorcery Incarnate / Sorcerous Restoration texts that stood here
+// were removed. Unused since 1.7.5: the Sorcerer core (2024) writes those macros.)
+
 // ---- Mantle of Flame: roll / itemRollFinished / 60 (on Mantle of Flame / Innate Sorcery) --
 const mantle = async () => {
     const MANTLE = 'mantleOfFlame';
@@ -805,6 +463,41 @@ for (const spell of actor.items.filter(i => i.type === 'spell' && ['hold monster
         report.push('<li><b>Goggles of Night:</b> darkvision now comes from his senses (passive while equipped)'
             + (old.length ? '; Midi\'s token-sight macro removed' : '')
             + (restored.length ? '; token vision restored (360 degrees) on: ' + restored.join(', ') : '') + '.</li>');
+    }
+}
+
+// ---- 8c. Shadowfell Shard (1.8.0) ---------------------------------------------------------------
+// The macro lives in its own file, which the Nix Fix window's "Shadowfell Shard" entry also writes (same name, so
+// either replaces the other). Read from the module here, so re-running these fixes installs the current copy.
+// 1.8.0: off until he uses the shard; then his next Metamagic spell offers the curse (one use, turns it off).
+{
+    const shards = actor.items.filter(i => /shadowfell shard/i.test(i.name));
+    if (!shards.length) report.push('<li><b>Shadowfell Shard</b> not found: skipped.</li>');
+    else {
+        const SHARD_FILE = 'modules/nix-module/automations/fools-journey/bangiras/v14/shadowfell-shard-embedded.js';
+        let code = null;
+        try {
+            const res = await fetch(foundry.utils.getRoute(SHARD_FILE) + '?v=' + (game.modules.get('nix-module')?.version ?? ''), {cache: 'no-cache'});
+            if (res.ok) code = await res.text();
+        } catch (err) { console.warn('Bangiras fixes (v14): could not load the Shadowfell Shard macro', err); }
+        if (!code?.includes('SHADOWFELL SHARD')) {
+            report.push('<li><b>Shadowfell Shard:</b> could not load its macro from the module. Apply "Shadowfell Shard" in the Nix Fix window instead.</li>');
+        } else {
+            for (const shard of shards) {
+                await setCat(shard, ['Shadowfell Shard'], [{name: 'Shadowfell Shard', event: 'roll', pass: 'actorRollFinished',
+                    macros: [{priority: 50, macro: code}]}]);
+                await dropOld(shard, m => m.name === 'Shadowfell Shard' || String(m.macro ?? '').includes('SHADOWFELL SHARD'));
+            }
+            // The old version primed itself on every Metamagic: drop a primed effect it left.
+            for (const e of actor.effects.filter(e => e.flags?.cat?.identifier === 'shadowfellShardPrimed')) await e.delete();
+            const s = shards[0];
+            const uses = s.system.uses?.max ? ' (' + (s.system.uses.value ?? '?') + '/' + s.system.uses.max + ' uses, back at dusk)' : '';
+            const worn = s.system.equipped && (!s.system.attunement || s.system.attuned);
+            report.push('<li>Shadowfell Shard' + uses + ': off until he uses the shard (a "Shadowfell Shard: On" effect with a token icon; '
+                + 'using it again turns it off). While on, his next Metamagic spell offers the curse; cursing spends one use and turns it off.'
+                + (worn ? '' : ' <b>It is not equipped and attuned: it won\'t turn on until it is.</b>')
+                + (shards.length > 1 ? ' <b>' + shards.length + ' shards on the sheet: delete the extra one.</b>' : '') + '</li>');
+        }
     }
 }
 

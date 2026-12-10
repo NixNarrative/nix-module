@@ -9,13 +9,15 @@
 //  The prompt shows his roll total, never the DC. If even a d12 can't save it,
 //  no prompt. (House ruling: no necrotic damage.)
 //
+//  Only while in Demonic Rage (the rage started by Demons Rage; 1.8.0).
+//
 //  v14 changes from the v13 copy: CAT scope (roll, actor, saveId directly),
 //  queryUtils.firstOwner, documentUtils.update, game.combat for "in combat".
 // =====================================================================
 return await (async () => {
     const BLOOD_DICE = ['d4', 'd6', 'd8', 'd10', 'd12'];
-    const REQUIRE_RAGE = false;
-    const RAGE_NAMES = /^(rage|raging|demons? rage|demon'?s rage)/i;
+    const RAGE_ACTIVITY = 'utilityRageclass';
+    const RAGE_NAMES = /^(demonic rage|demons?'?s? rage|rage|raging)$/i;
     const USES_REACTION = true;
     const SKIP_IF_HOPELESS = true;
  
@@ -23,10 +25,14 @@ return await (async () => {
     const dc = roll?.options?.target ?? config?.target;
     if (!roll || !dc || roll.total >= dc) return;
     if (SKIP_IF_HOPELESS && dc - roll.total > 12) return;
-    if (REQUIRE_RAGE) {
-        const getFx = (a, id) => (actorUtils.getEffectByIdentifier ?? documentUtils.getEffectByIdentifier)(a, id);
-        if (!getFx(actor, 'rage') && !actor.appliedEffects.some(e => RAGE_NAMES.test(e.name.trim()))) return;
-    }
+    // Only the rage started by Demons Rage (document = that item): an effect that came from it, by the item's id in its
+    // origins (kept in the demon form), not his normal Rage and not Midi's "Transform: Demons Rage" marker. As Demonic Gamble.
+    const origins = e => [e.origin, ...Object.values(e.system?.origin ?? {}), e._stats?.duplicateSource].filter(s => typeof s === 'string');
+    const demonicRage = Array.from(actor.appliedEffects).some(e => !e.disabled && e.active !== false && e.type !== 'enchantment'
+        && origins(e).some(s => s.split('.').some((p, i, a) => p === 'Item' && a[i + 1] === document.id))
+        && !e.flags?.['midi-qol']?.transformedActorUuids && !['nix-demonic-shape', 'demonicGambleEffect'].includes(e.flags?.cat?.identifier)
+        && (RAGE_NAMES.test(String(e.name).trim()) || origins(e).some(s => s.endsWith('.Activity.' + RAGE_ACTIVITY))));
+    if (!demonicRage) return;
     const inCombat = !!game.combat?.started;
     if (USES_REACTION && inCombat && actorUtils.hasUsedReaction(actor)) return;
     const hdLeft = actor.items.filter(i => i.type === 'class').reduce((s, c) => s + (c.system.levels - c.system.hd.spent), 0);

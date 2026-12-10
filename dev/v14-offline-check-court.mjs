@@ -220,6 +220,15 @@ g.ChatMessage = {create: async d => { log.chat.push(d.content); return d; }, get
 g.ui = {notifications: {info: m => log.chat.push('[info] ' + m), warn: m => log.chat.push('[warn] ' + m), error: m => log.chat.push('[error] ' + m)}};
 g.Hooks = {on: () => 1, once: () => 1, off: () => {}, callAll: () => {}};
 g.fromUuidSync = u => null; g.fromUuid = async u => null;
+// 1.8.0: installers that read a macro file from the module: served from this checkout.
+foundry.utils.getRoute = p => '/' + String(p).replace(/^\/+/, '');
+g.fetch = async url => {
+    const rel = String(url).replace(/[?#].*$/, '').replace(/^\/?modules\/nix-module\//, '');
+    const file = new URL('../' + rel, import.meta.url);
+    if (!fs.existsSync(file)) return {ok: false, status: 404, text: async () => ''};
+    const body = fs.readFileSync(file, 'utf8');
+    return {ok: true, status: 200, text: async () => body};
+};
 g.MidiQOL = {};
 // World actors created by an installer (summon templates) join the mock world.
 g.Actor = {create: async d => { const a = makeActor(d); actors.set(a.id, a); return a; }};
@@ -233,7 +242,14 @@ CONFIG.queries = {'cat.manualRoll': async () => []};
 const tokenFor = a => ({actor: a, document: {...a.prototypeToken, actor: a, name: a.name, uuid: 'Scene.x.Token.' + a.id, detectionModes: a.prototypeToken.detectionModes ?? []}, name: a.name, id: 'tok' + a.id});
 const canvasMock = {tokens: {controlled: selectedActors.map(tokenFor), placeables: [], get: () => null}, scene: null, ready: false};
  
-g.cat = {utils: {}, api: {}};
+// 1.8.0: CAT 0.1.9's dialogUtils answer shapes (scripts/utilities/dialogUtils.mjs): selectTargetDialog returns
+// {result, skip} (result: a TokenDocument for type 'one', a list otherwise), never CPR1's [result, skip]; closed = null.
+g.cat = {utils: {dialogUtils: {
+    selectTargetDialog: async (title, content, targets, {type = 'one', skipDeadAndUnconscious = true} = {}) =>
+        ({result: type === 'one' ? targets?.[0] : (type === 'multiple' ? [...(targets ?? [])] : (targets ?? []).map(d => ({document: d, value: 1}))),
+            skip: skipDeadAndUnconscious}),
+    selectDocumentDialog: async () => null, buttonDialog: async () => false, confirm: async () => false
+}}, api: {}};
 Math.clamp ??= (n, lo, hi) => Math.min(Math.max(n, lo), hi);
 g.Sequencer = {Database: {entryExists: () => false}};
 const F = await import(new URL('../scripts/court/illrigger-features.mjs', import.meta.url));
@@ -252,7 +268,7 @@ for (const p of pre) { log.chat = []; await new AsyncFn('canvas', fs.readFileSyn
 // 1.7.9: macro texts already on the exports before this installer ran (the bare-roll check counts only what it wrote).
 const macrosBefore = new Set();
 for (const [, d] of docs()) for (const m of d.flags?.cat?.embeddedMacros ?? []) for (const x of m.macros ?? []) macrosBefore.add(x.macro);
-const staleBare = new Set();
+const staleBare = new Set(), stalePicker = new Set();
 const counts = [];
 let threw = 0;
 for (let r = 0; r < runs; r++) {
@@ -291,6 +307,19 @@ const API_0_1_9 = c => {
     if (/\.rawDamageDetail\b/.test(c.replace(/\.damages\s*\?\?\s*[\w.?]*\.rawDamageDetail/g, ''))) out.push('ditem.rawDamageDetail without "damages ??" first');
     return out;
 };
+// 1.8.0: selectTargetDialog's answer is {result, skip}; reading it with [0] (CPR1's [result, skip]) without looking at
+// .result picks nothing (Eldritch Blast with 2+ targets, 1.8.0). A helper that takes the whole answer is fine.
+function pickerReads(c) {
+    const out = [];
+    for (const m of c.matchAll(/([A-Za-z_$][\w$]*)\s*=\s*await\s+dialogUtils\.selectTargetDialog\s*\(/g)) {
+        const after = c.slice(m.index, m.index + 1500);
+        const zero = new RegExp('\\b' + m[1] + '\\s*(\\?\\.)?\\[0\\]').test(after);
+        const result = new RegExp('\\b' + m[1] + '\\s*\\??\\.\\s*result\\b').test(after);
+        if (zero && !result) out.push('selectTargetDialog answer "' + m[1] + '" read with [0] (CAT 0.1.9 returns {result, skip})');
+    }
+    if (/\[[^\]=]*\]\s*=\s*await\s+dialogUtils\.selectTargetDialog\b/.test(c)) out.push('selectTargetDialog answer destructured as [result, skip] (CAT 0.1.9 returns {result, skip})');
+    return out;
+}
 const BANNED = [/\btrigger\.(entity|actor|token|config|options|roll|data|saveId|skillId)/, /\bsocketUtils\./, /genericUtils\.(remove|update|setFlag|deleteEmbeddedDocuments)\b/,
     /effectUtils\.createEffect\(/, /combatUtils\.inCombat/, /\bDialogApp\b/, /preventDeath/, /ACTIVE_EFFECT_MODES/, /rollUtils\.remoteRoll/, /activityUtils\.getActivityByIdentifier/,
     /templateUtils\./, /\bchrisPremades\./, /effectUtils\.addDependent/, /dialogUtils\.selectDocumentsDialog/, /tokenUtils\.pushToken/, /workflowUtils\.replaceDamage/, /\bSummons\./];
@@ -314,6 +343,10 @@ for (const [where, d] of docs()) {
             const bare = stripComments(x.macro);
             for (const b of BANNED) if (b.test(bare)) { console.log('V13 HELPER', label, b); bad++; }
             for (const a of API_0_1_9(bare)) { console.log('CAT 0.1.9 API', label, a); bad++; }
+            for (const a of pickerReads(bare)) {
+                if (macrosBefore.has(x.macro)) { stalePicker.add(label + ': ' + a); continue; }
+                console.log('CAT 0.1.9 API', label, a); bad++;
+            }
             for (const r of bareRolls(bare)) {
                 if (macrosBefore.has(x.macro)) { staleBare.add(label + ': new Roll(' + r.formula + ')'); continue; }
                 console.log('BARE ROLL (use nixRoll)', label, 'new Roll(' + r.formula + ')'); bad++;
@@ -330,9 +363,11 @@ for (const [where, d] of docs()) {
     if (oldAct && !quiet) for (const [id, l] of Object.entries(oldAct)) if (l?.length) console.log('  (old CPR1 activity macros left)', where, id, l.map(m => m.name).join(', '));
 }
 for (const b of BANNED) if (b.test(stripComments(code))) console.log('V13 HELPER in installer body', b);
-for (const a of API_0_1_9(stripComments(code))) console.log('CAT 0.1.9 API in installer body:', a);
+for (const a of [...API_0_1_9(stripComments(code)), ...pickerReads(stripComments(code))]) console.log('CAT 0.1.9 API in installer body:', a);
 // 1.7.9: bare dice rolls in a v14 installer's own code (v13 installers keep theirs).
 if (/[\\/]v14[\\/]/.test(installer)) for (const r of bareRolls(stripComments(code))) { console.log('BARE ROLL in installer body (use nixRoll), line ' + r.line + ': new Roll(' + r.formula + ')'); bad++; }
+if (stalePicker.size) console.log('\n(info, not counted) old selectTargetDialog reads in macros already on the exports, not written by this installer (re-apply their own installer):\n'
+    + [...stalePicker].map(x => '   - ' + x).join('\n'));
 if (staleBare.size) console.log('\n(info, not counted) bare rolls in macros already on the exports, not written by this installer (re-apply their own installer):\n'
     + [...staleBare].map(x => '   - ' + x).join('\n'));
 console.log('\nmacros per run:', counts.join(' -> '), counts.every(c => c === counts[0]) ? '(stable)' : '(CHANGED: stacking?)');
@@ -341,16 +376,17 @@ console.log('\nCHAT (last run):');
 for (const c of log.chat) console.log(' ', String(c).replace(/<li>/g, '\n   - ').replace(/<br\s*\/?>/g, '\n   ').replace(/<[^>]+>/g, '').slice(0, 3000));
  
 // ---- function-macro references
-const PREFIX = {roll: ['activity', 'item', 'actor', 'target', 'scene', 'nearby'], save: ['actor', 'scene', 'nearby'], combat: ['actor', 'scene', 'nearby']};
+const PREFIX = {roll: ['activity', 'item', 'actor', 'target', 'scene', 'nearby'], save: ['actor', 'scene', 'nearby'], combat: ['actor', 'scene', 'nearby'], effect: ['']};   // CAT 0.1.11 effectPasses are unprefixed
 const ROLLPASS = ['preTargeting','preItemRoll','targeting','preambleComplete','attackRollConfig','attackRoll','attackRollBonuses','attackRollMissedBonuses','optionalBonusAttack','attackRollComplete','savesComplete','damageRoll','optionalBonusDamage','damageRollBonuses','damageRollComplete','damage','damageBonuses','damageFlatReductions','damagePercentReductions','damageComplete','rollFinished','onHit','cleanup'];
 const SAVEPASS = ['situational','context','bonus','optionalBonus','post','targetSituational'];
 const COMBATPASS = ['preInitiative','turnEnd','everyTurn','turnStart','combatStart','combatEnd'];
-const PASSES = {roll: ROLLPASS, save: SAVEPASS, combat: COMBATPASS};
+const EFFECTPASS = ['created', 'deleted', 'updated', 'preCreated', 'preDeleted', 'preUpdated', 'doCreated', 'doDeleted'];
+const PASSES = {roll: ROLLPASS, save: SAVEPASS, combat: COMBATPASS, effect: EFFECTPASS};
 let refBad = 0, refs = 0;
 for (const [id, m] of Object.entries(F.MACROS)) for (const [type, list] of Object.entries(m)) for (const x of list) {
     const pre = PREFIX[type].find(p => x.pass.startsWith(p));
-    const rest = pre ? x.pass.slice(pre.length) : null;
-    if (!pre || !PASSES[type].includes(rest[0].toLowerCase() + rest.slice(1))) { console.log('BAD PASS', id, type, x.pass); refBad++; }
+    const rest = pre !== undefined ? x.pass.slice(pre.length) : null;
+    if (pre === undefined || !PASSES[type].includes(rest[0].toLowerCase() + rest.slice(1))) { console.log('BAD PASS', id, type, x.pass); refBad++; }
     if (typeof x.macro !== 'function') { console.log('NO FN', id, x.pass); refBad++; }
 }
 for (const [where, d] of docs()) for (const [type, list] of Object.entries(d.flags?.cat?.macros ?? {})) for (const r of list) {

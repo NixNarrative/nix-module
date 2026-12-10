@@ -36,6 +36,9 @@ import {registerSunlight} from './sunlight.mjs';
 import {registerDispelMagic} from './dispel-magic.mjs';
 import {registerVampireWeakness} from './vampire-weakness.mjs';
 import {registerRollTool} from './roll-tool.mjs';
+import {registerTargetPreview} from './target-preview.mjs';
+import {registerSentinelHalt} from './sentinel-halt.mjs';
+import {registerRollDedupe, registerRollDedupeSetting} from './roll-dedupe.mjs';
 
 // 1.7.9: nixRoll / nixRolls on globalThis from load, for embedded macros (the API copy is added at init).
 registerRollTool();
@@ -50,6 +53,8 @@ Hooks.once('init', () => {
     s('applied', {scope: 'world', type: Object, default: {}});
     s('undo', {scope: 'world', type: Object, default: {}});
     s('lastCompatWarning', {scope: 'world', type: String, default: ''});
+    // 1.8.0: no second dice window when Midi's save timeout runs out (scripts/roll-dedupe.mjs).
+    try { registerRollDedupeSetting(); } catch (err) { console.error(TITLE + ' | roll dedupe setting', err); }
     game.settings.register(MODULE_ID, 'autoUpdate', {
         name: 'Apply automation updates on GM login',
         hint: 'When ' + TITLE + ' updates, automations that were already applied in this world are re-applied automatically the next time the GM logs in. New ones still wait for you.',
@@ -70,6 +75,8 @@ Hooks.once('init', () => {
         registry: {CAMPAIGNS, CHARACTERS, ENTRIES, entriesFor}
     };
     registerRollTool(game.modules.get(MODULE_ID).api);
+    // 1.8.0: target marker preview in CAT's target pickers (macros opt in with api.targetPreview.TAG).
+    game.modules.get(MODULE_ID).api.targetPreview = registerTargetPreview();
 });
  
 // A button in the Settings sidebar for the GM.
@@ -94,6 +101,10 @@ Hooks.once('ready', () => {
     try { api.sunlight = registerSunlight(); } catch (err) { console.error(TITLE + ' | sunlight', err); }
     try { api.dispelMagic = registerDispelMagic(); } catch (err) { console.error(TITLE + ' | Dispel Magic', err); }
     try { api.vampireWeakness = registerVampireWeakness(); } catch (err) { console.error(TITLE + ' | Vampire Weakness', err); }
+    // 1.8.0: 2024 Sentinel hits with Gambit's opportunity attack stop the mover and put it back (v14, Gambit 3).
+    if (generation() >= 14) try { api.sentinelHalt = registerSentinelHalt(); } catch (err) { console.error(TITLE + ' | Sentinel halt', err); }
+    // 1.8.0: Midi's save timeout re-asking the same roll no longer opens a second dice window (v13 + v14).
+    try { api.rollDedupe = registerRollDedupe(); } catch (err) { console.error(TITLE + ' | roll dedupe', err); }
 });
 
 // Court of Ravenloft runtime (Illrigger engine, Bloodrift, Dracula's boss kit, lieutenants, Petra's spells,

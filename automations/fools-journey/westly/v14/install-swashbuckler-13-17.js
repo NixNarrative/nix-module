@@ -65,7 +65,7 @@ const invigorate = async () => {
     const userId = queryUtils.firstOwner(workflow.actor, true) ?? game.user.id;
     const pick = await dialogUtils.selectTargetDialog(workflow.activity.name, 'Which creature within 30 ft is invigorated?', list.map(t => t.document),
         {skipDeadAndUnconscious: false, coverToken: mine.document, displayDistance: true, userId});
-    const target = (pick?.[0]?.document ?? pick?.[0])?.object;
+    const target = (pick?.result !== undefined ? pick.result : (pick?.[0]?.document ?? pick?.[0]))?.object;   // CAT 0.1.9: {result, skip}
     await workflowUtils.updateTargets(workflow, target ? [target] : []);
 };
 // Parrying Stance activity: roll / activityRollFinished / 50.

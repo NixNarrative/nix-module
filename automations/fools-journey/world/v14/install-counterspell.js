@@ -11,12 +11,16 @@
 //
 //  Changes from v13 (V14-MAPPING section 6):
 //   - Cancelling the spell: the macro returns true. When the caster's slot is
-//     LOST it sets keepConsumption; on a tie / nat-20 upset CAT refunds the slot.
+//     LOST it sets keepConsumption; on a tie / nat-20 upset it refunds the slot
+//     itself (workflow.refundConsumption; 1.8.0: CAT only refunds aborted uses).
 //   - Rolls happen on the client running the cast (CAT has no remoteRoll).
 //   - After a counter it calls Hooks.callAll('nixCounterspelled', workflow),
 //     which Bangiras's Ring: Shift Spell listens for.
 //   - Turn OFF Counterspell in Gambit's Premades, and set Chris's Premades 2's
 //     own Counterspell automation to None on these spells, so only one runs.
+//   - 1.8.0: one check per cast. The beams / rays our Eldritch Blast and Scorching
+//     Ray fire (marked workflowOptions.cat.nixBeam / nixRay) and any non-first spell
+//     activity CAT hides (flags.cat.hidden) are not asked again (Nix 2026-12-10).
 // =====================================================================
 const ENTRY_NAME = 'Nix Counterspell Reaction';
 const MARKER = 'SPELL DUEL v14';
@@ -36,10 +40,13 @@ const counterspell = async () => {
     if (workflow.nixSubtle) return;                       // Subtle Spell: nobody can tell a spell is being cast
     // Only the casting itself, not a spell's follow-up actions.
     if (workflowUtils.isSustainedRoll?.(workflow)) return;
+    // 1.8.0: the beams / rays Nix Fix's Eldritch Blast and Scorching Ray fire are their own workflows of the spell;
+    // the cast they belong to was checked already. They carry workflowOptions.cat.nixBeam / nixRay (CAT's place).
+    if (['nixBeam', 'nixRay'].some(k => workflowUtils.getWorkflowProperty(workflow, k) !== undefined)) return;
     {
         const acts = workflow.item.system.activities?.contents ?? [];
         if (acts.length > 1 && workflow.activity && workflow.activity.id !== acts[0].id
-            && workflow.activity.consumption?.spellSlot === false) return;
+            && (workflow.activity.consumption?.spellSlot === false || workflow.activity.flags?.cat?.hidden)) return;
     }
     workflow.nixCounterspellChecked = true;
     const caster = workflow.token;                         // Token placeable
@@ -111,9 +118,12 @@ const counterspell = async () => {
             (sl.key === 'pact' ? 'Pact slot' : 'Level ' + sl.level + ' slot') + ' (+' + sl.level + ', ' + sl.value + ' left)', sl.key]);
         if (!choices.length && innateUses(cs)) choices.push([cs.name + ' (innate, +3)', 'innate']);
         choices.push(['Don\'t counter', false]);
+        // 1.8.0: CAT's query throws when the reaction timer runs out here; that used to end this check with an
+        // error and let the spell (and its next prompt) go on while their window was still open.
         const picked = await dialogUtils.buttonDialog(cs.name,
             targetActor.name + ' is casting a spell! Spend your reaction to counter it? '
-            + 'd20 + spellcasting modifier + spell level', choices, {userId});
+            + 'd20 + spellcasting modifier + spell level', choices, {userId}).catch(() => 'noAnswer');
+        if (picked === 'noAnswer') { notes.push(r.document.name + ': no answer in time'); return null; }
         if (!picked) { notes.push(r.document.name + ': declined'); return null; }
         let level = 3;
         if (picked === 'innate') {
@@ -199,8 +209,10 @@ const counterspell = async () => {
     if (!outcome.countered) return;
  
     workflow.nixCounterspelled = true;
-    // Slot lost: keep the consumption. Tie / nat-20 upset: let CAT refund it.
+    // Slot lost: keep the consumption. Tie / nat-20 upset: give it back here. Returning true cancels the use
+    // (Midi 14.7: outcome "cancelled", not aborted) and CAT only refunds aborted uses, so it never did (1.8.0).
     if (!outcome.refund) workflowUtils.setWorkflowProperty(workflow, 'keepConsumption', true);
+    else await workflow.refundConsumption?.();
     const conc = effectUtils.getConcentrationEffect?.(casterActor, workflow.item);
     if (conc) await documentUtils.deleteDocument(conc);
     try { Hooks.callAll('nixCounterspelled', workflow); } catch (err) { console.warn('Counterspell | nixCounterspelled hook', err); }

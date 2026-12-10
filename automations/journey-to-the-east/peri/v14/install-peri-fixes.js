@@ -226,7 +226,7 @@ const gwmHew = async () => {
     const pick = await dialogUtils.selectTargetDialog(feat.name + ': Hew',
         why + '. Make one attack with ' + workflow.item.name + ' as a Bonus Action? Choose the target (or Cancel).', enemies.map(t => t.document),
         {skipDeadAndUnconscious: false, coverToken: mine.document, displayDistance: true, userId});
-    const target = (pick?.[0]?.document ?? pick?.[0])?.object;
+    const target = (pick?.result !== undefined ? pick.result : (pick?.[0]?.document ?? pick?.[0]))?.object;   // CAT 0.1.9: {result, skip}
     if (!target) return;
     if (inCombat) await MidiQOL.setBonusActionUsed(me);
     const activity = workflow.activity;

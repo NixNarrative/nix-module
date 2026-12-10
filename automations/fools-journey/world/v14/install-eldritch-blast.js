@@ -19,6 +19,8 @@
 //  Also clears a beam listed in flags.dnd5e.riders.activity (dnd5e treats a rider as
 //  hidden and refuses to use it: Nethtari's "Using this activity isn't currently possible").
 //  Removes the inert v13 copy (flags.chris-premades).
+//  1.8.0: each beam's workflow carries workflowOptions.cat.nixBeam, so Counterspell doesn't ask again per beam;
+//  a countered cast fires no beams.
 // =====================================================================
 const ENTRY = 'Nix Eldritch Blast beams';
  
@@ -36,6 +38,8 @@ const beams = async () => {
     const beam = itemUtils.getActivityByIdentifier?.(spell, 'eldritchBlastBeam', {strict: false})
         ?? acts.find(a => a.type === 'attack' && a.id !== workflow.activity?.id);
     if (!beam || workflow.activity?.id === beam.id) return;          // this is a beam's own workflow
+    // 1.8.0: a countered (or otherwise cancelled) cast still reaches this pass in Midi 14.7 (cancelled -> RollFinished): no beams.
+    if (workflow.nixCounterspelled || workflow.aborted || ['cancelled', 'aborted'].includes(workflow.outcome)) return;
     if (!workflow.targets?.size || !caster) return;
  
     // ---- How many beams, and who gets them ----------------------------------------
@@ -51,7 +55,8 @@ const beams = async () => {
             const choice = await dialogUtils.selectTargetDialog(spell.name,
                 'Assign ' + left + ' beam' + (left > 1 ? 's' : '') + ' to your targets.', targets.map(t => t.document),
                 {type: 'selectAmount', skipDeadAndUnconscious: false, coverToken: caster.document, maxAmount: left});
-            const selection = choice?.[0];
+            // CAT 0.1.9 returns {result, skip}; result = [{document, value}] (Chris's Premades 1 gave [result, skip]).
+            const selection = choice?.result !== undefined ? choice.result : (Array.isArray(choice) ? choice[0] : null);
             if (!selection?.length) break;
             let given = 0;
             for (const s of selection) {
@@ -138,7 +143,7 @@ const beams = async () => {
             for (let i = 0; i < plan.length; i++) {
                 const t = plan[i];
                 if (!t.actor || ((t.actor.system.attributes?.hp?.value ?? 1) <= 0 && plan.length > 1)) { luckyQueues[t.actor?.uuid]?.shift(); continue; }   // already down
-                await workflowUtils.syntheticActivityRoll(beam, [t.document ?? t], {options: {workflowOptions: {targetConfirmation: 'none'}, nixBeam: i}});
+                await workflowUtils.syntheticActivityRoll(beam, [t.document ?? t], {options: {workflowOptions: {targetConfirmation: 'none', cat: {nixBeam: i}}}});
             }
         } finally {
             workflow.targets = new Set();                                // Chris's Premades 2's splitter stands down
@@ -191,7 +196,7 @@ const beams = async () => {
             queue[dmgFaces] = [...v.dmg];
             current = '[' + t.document.name + ']';
             if (!t.actor || ((t.actor.system.attributes?.hp?.value ?? 1) <= 0 && plan.length > 1)) { luckyQueues[t.actor?.uuid]?.shift(); continue; }   // already down
-            await workflowUtils.syntheticActivityRoll(beam, [t.document ?? t], {options: {workflowOptions: {targetConfirmation: 'none'}, nixBeam: i}});
+            await workflowUtils.syntheticActivityRoll(beam, [t.document ?? t], {options: {workflowOptions: {targetConfirmation: 'none', cat: {nixBeam: i}}}});
             queue[20] = []; queue[dmgFaces] = [];
         }
     } finally {

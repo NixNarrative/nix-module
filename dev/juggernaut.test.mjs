@@ -124,6 +124,17 @@ const hp = (value, max = 270, temp = 0) => ({value, max, temp, damage: max - val
     assert.deepEqual([...want.get('a')], [], 'no aura (switched off / combat over)');
     want = J.desiredPresence([{tokenId: 'J', sceneId: 's', aura: 2, alive: true}, {tokenId: 'K', sceneId: 's', aura: 2, alive: true}], [{id: 'a', sceneId: 's'}], dist);
     assert.deepEqual([...want.get('a')], ['enfeeble'], 'two sources of the same aura: one key, no stacking');
+    // 1.8.0: his enemies only (Nix 2026-11-30): Hostile Juggernaut -> Friendly tokens; Hostile / Secret / Neutral untouched.
+    const sides = [{id: 'a', sceneId: 's', disposition: 1}, {id: 'b2', sceneId: 's', disposition: -1}, {id: 'c2', sceneId: 's', disposition: 0}, {id: 'd2', sceneId: 's', disposition: -2}];
+    const near = () => 10;
+    want = J.desiredPresence([{tokenId: 'J', sceneId: 's', aura: 3, radius: 30, alive: true, disposition: -1}], sides, near);
+    assert.deepEqual([...want.get('a')], ['mist'], 'friendly (party) in the aura');
+    assert.deepEqual([...want.get('b2')], [], 'another hostile: untouched');
+    assert.deepEqual([...want.get('c2')], [], 'neutral: untouched');
+    assert.deepEqual([...want.get('d2')], [], 'secret counts as hostile: untouched');
+    assert.equal(J.auraAffects(1, -1), true, 'a friendly Juggernaut hits hostiles');
+    assert.equal(J.auraAffects(0, -1), true, 'neutral Juggernaut: everyone (as before)');
+    assert.equal(J.auraAffects(undefined, 1), true, 'unknown disposition: everyone (as before)');
     // diff: add once, no duplicates, remove when it leaves
     assert.deepEqual(J.presenceDiff([], new Set(['mist'])), {remove: [], add: ['mist']});
     assert.deepEqual(J.presenceDiff([{id: 'e1', key: 'mist'}], new Set(['mist'])), {remove: [], add: []}, 'already there: nothing');
@@ -259,5 +270,14 @@ assert.equal(J.tossable({system: {traits: {size: 'tiny'}}}), true);
     assert.deepEqual(r, {total: 15, via: 'cat'});
     assert.deepEqual(updates, [{'system.resources.legres.spent': 2}]);
     delete globalThis.cat;
+}
+// ---- 1.8.0: aura animation path (Aura Controls)
+{
+    assert.equal(J.animChoiceOf({}, 1), '', 'no flag = automatic');
+    assert.equal(J.animChoiceOf({auraAnims: {'2': 'jb2a.x.y'}}, 2), 'jb2a.x.y', 'string keys (how flags come back)');
+    assert.equal(J.animChoiceOf({auraAnims: {3: ' none '}}, 3), 'none');
+    assert.equal(J.animChoiceOf({auraAnims: {1: 5}}, 1), '', 'non-string = automatic');
+    assert.deepEqual(J.animChoicesFrom({1: '', 2: ' jb2a.a ', 3: 'none'}), {1: '', 2: 'jb2a.a', 3: 'none'});
+    assert.deepEqual(J.animChoicesFrom(null), {1: '', 2: '', 3: ''}, 'always all three, so a merge clears old picks');
 }
 console.log('juggernaut tests: all passed');

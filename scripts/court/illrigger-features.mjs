@@ -21,7 +21,7 @@
 //  See docs/V14-PORT-COURT.md, step 2.
 // =====================================================================
 import {MODULE_ID, TITLE} from '../constants.mjs';
-import {cfgOf, moveSeals, placeSeal, promptBurn, sealsOf, sealsOn, tokenOf} from './illrigger.mjs';
+import {biItem, cfgOf, moveSeals, placeSeal, promptBurn, sealsOf, sealsOn, tokenOf} from './illrigger.mjs';
 import {canUse, fixedTargets, fx, ident, teleport, toDoc, toObj} from './engine.mjs';
 import {conduitRange as conduitFt, sealRange} from './illrigger-range.mjs';
 import {legendaryResistance as juggernautLR} from './juggernaut.mjs';
@@ -58,6 +58,25 @@ async function featureAttack(actor, source, targets, title) {
     if (!w) return;
     return U().workflowUtils.specialItemUse(w, Array.from(targets).map(toDoc), source, {consumeResources: true});
 }
+// 1.8.0: an activity's itemUses / activityUses costs, leaving out one item (the seal item, for boons).
+const costsOf = (act, skip) => (act?.consumption?.targets ?? []).map(t => {
+    const need = Math.max(0, Number.parseInt(t.value) || (/@/.test(String(t.value)) ? 1 : 0));
+    if (t.type === 'itemUses') {
+        const src = t.target ? act.actor?.items.get(t.target) : act.item;
+        if (!src || (skip && src.id === skip.id) || !Number(src.system.uses?.max)) return null;
+        return {doc: src, path: 'system.uses.spent', spent: Number(src.system.uses.spent) || 0, left: src.system.uses.value ?? 0, need};
+    }
+    if (t.type === 'activityUses' && Number(act.uses?.max)) return {doc: act, path: 'uses.spent', spent: Number(act.uses.spent) || 0, left: act.uses.value ?? 0, need};
+    return null;
+}).filter(Boolean);
+export function canUseExcept(item, skip) {
+    const acts = item?.system?.activities;
+    if (!acts?.size) return canUse(item);
+    return acts.some(a => costsOf(a, skip).every(c => c.left >= c.need));
+}
+async function spendExcept(act, skip) {
+    for (const c of costsOf(act, skip)) if (c.need > 0) await c.doc.update({[c.path]: c.spent + c.need});
+}
 // Offer one of the boons a seal placement or move allows. Returns the chosen item or null.
 async function offerBoons(actor, target, {bonus = true} = {}) {
     if (!byIdent(actor, 'interdictBoons', /^interdict boons$/i)) return null;
@@ -65,10 +84,16 @@ async function offerBoons(actor, target, {bonus = true} = {}) {
     if (bonus) {
         const throat = byIdent(actor, 'byTheThroat', /by the throat/i);
         const throatOk = throat && target?.actor && sizeOf(target.actor) <= sizeOf(actor) + 1;
-        list = [byIdent(actor, 'interdictBoonAcheronsChain', /acheron'?s chain/i), byIdent(actor, 'interdictBoonDissOnslaught', /dis'?s onslaught/i),
+        // 1.8.0: Acheron's Chain only on a Large or smaller creature.
+        const chain = byIdent(actor, 'interdictBoonAcheronsChain', /acheron'?s chain/i);
+        const chainOk = chain && target?.actor && chainFits(target.actor);
+        list = [chainOk ? chain : null, byIdent(actor, 'interdictBoonDissOnslaught', /dis'?s onslaught/i),
             byIdent(actor, 'interdictBoonFlashOfBrimstone', /flash of brimstone/i), byIdent(actor, 'interdictBoonSoulsDoom', /soul'?s doom/i), throatOk ? throat : null];
     } else list = [byIdent(actor, 'interdictBoonFlashOfBrimstone', /flash of brimstone/i)];
-    list = Array.from(new Set(list.filter(usable)));
+    // 1.8.0 (Nix 2026-11-30, RAW): a boon used as part of placing / moving seals costs no seal of its own (the seal
+    // just placed pays for it); the D&D Beyond activities spend one Baleful Interdict use + the Interdict Boons use.
+    const seal = biItem(actor);
+    list = Array.from(new Set(list.filter(i => !!i && canUseExcept(i, seal))));
     if (!list.length) return null;
     const id = await U().dialogUtils.buttonDialog('Interdict Boons', 'Use a boon on ' + esc(target?.document?.name ?? target?.name ?? 'the target') + '?',
         list.map(i => [i.name, i.id]).concat([['No', '']]), {userId: firstOwner(actor)});
@@ -79,7 +104,11 @@ async function offerBoons(actor, target, {bonus = true} = {}) {
         ?? it.system.activities.find(x => x.name && it.name.toLowerCase().includes(x.name.toLowerCase().replace(/\s*\(passive\)$/, '')))
         ?? it.system.activities.contents[0];
     const targets = target ? [toDoc(target)] : [];
-    if (act) await U().workflowUtils.syntheticActivityRoll(act, targets, roll(targets, {consumeResources: true, spellSlot: false}));
+    if (act) {
+        // Roll without spending, then pay what it costs except the seal (Interdict Boons' use, its own uses).
+        const wf = await U().workflowUtils.syntheticActivityRoll(act, targets, roll(targets, {consumeResources: false, spellSlot: false}));
+        if (wf !== false && wf !== null) await spendExcept(act, seal);
+    }
     else await U().workflowUtils.syntheticItemRoll(it, targets, roll(targets, {consumeResources: true, spellSlot: false}));
     return it;
 }
@@ -347,8 +376,31 @@ async function infernalMajestyDeath(actor) {
 }
 
 // ======================================================== Interdict Boons
+// Styx's Apathy: "Until the end of the target's next turn, they can't take reactions."
+// 1.8.0 (Nix 2026-12-01: players under it still made opportunity attacks when Father Octavian moved away, v14):
+// the reaction was only marked used when the target's own turn started, so from the burn until then it could still
+// react; and the effect never ended. Chris's Premades 1 put its "reaction" condition on at once (v13); v14 ignores it.
+// Now the effect carries dnd5e's "no reactions" icon, which Midi 14.7.1 (hasNoReactionsMarker), CAT 0.1.11
+// (actorUtils.hasNoReactions) and Gambit's Premades 3.0.8 (reactionUnavailable, opportunity attacks) all read as
+// "can't react"; the reaction is also marked used as it lands. It ends when the target's next turn ends
+// (not the turn it was applied in, if it lands on the target's own turn); 12 s out of combat.
+export const NO_REACTIONS_ICON = 'systems/dnd5e/icons/svg/statuses/no-reactions.svg';
+export const styxEndsNow = (applied, round, turn) => !applied || Number(applied.round) !== Number(round) || Number(applied.turn) !== Number(turn);
+async function styxCreated({document: effect}) {
+    const upd = {};
+    if (effect.img !== NO_REACTIONS_ICON) upd.img = NO_REACTIONS_ICON;
+    if (inCombat()) upd['flags.' + MODULE_ID + '.styx'] = {round: game.combat.round, turn: game.combat.turn};
+    else upd.duration = {seconds: 12};
+    await U().documentUtils.update(effect, upd);
+    if (inCombat() && effect.parent) await U().actorUtils.setReactionUsed(effect.parent);
+}
 async function styxTurnStart({document: effect}) { if (inCombat() && effect.parent) await U().actorUtils.setReactionUsed(effect.parent); }
-async function styxTurnEnd({document: effect}) { if (effect.parent) await globalThis.MidiQOL?.removeReactionUsed?.(effect.parent); }
+async function styxTurnEnd({document: effect, round, turn}) {
+    const actor = effect.parent;
+    if (!actor || !styxEndsNow(effect.flags?.[MODULE_ID]?.styx, round ?? game.combat?.previous?.round, turn ?? game.combat?.previous?.turn)) return;
+    await globalThis.MidiQOL?.removeReactionUsed?.(actor, true);
+    await U().documentUtils.deleteDocument(effect);
+}
 async function dissOnslaught({workflow}) {
     if (!workflow.targets?.size) return;
     await featureAttack(workflow.actor, workflow.item, workflow.targets, workflow.item.name);
@@ -436,6 +488,61 @@ async function telekineticSeal({workflow}) {
     if (how === 'push') await U().tokenUtils.slideToken(toDoc(t), {sourceToken: toDoc(me), distance: 15});
     else if (how === 'prone' && !t.actor.statuses.has('prone')) await t.actor.toggleStatusEffect('prone', {active: true});
 }
+// 1.8.0 (Nix 2026-11-30 video, Zadimus v14): Acheron's Chain did nothing on a failed save. Chris's Premades 1
+// pulled on its 'pull' activity (CPR1 v13 acheronsChain.js: pushToken by -min(distance - 5, 10)) and its 'grapple'
+// activity applied an effect whose Grappled came from CPR1's own conditions flag; on v14 neither runs. RAW: a Large or
+// smaller creature saves (Str); on a fail he pulls it 10 ft toward him or grapples it until the end of his next turn
+// (escape DC = his interdict save DC). Asked after the fail (the offer rolls one activity); the activity's own choice first.
+export const CHAIN_MAX_SIZE = 3; // dnd5e sizeNumeric: tiny 0, sm 1, med 2, lg 3
+export const chainFits = actor => { const n = actor?.system?.traits?.sizeNumeric; return (n == null ? 2 : Number(n)) <= CHAIN_MAX_SIZE; };
+// Feet pulled: up to 10, stopping next to him (5 ft away), whole squares.
+export const chainPullFeet = (distance, grid = 5) => {
+    const ft = Math.min(Number(distance) - grid, 10);
+    return ft > 0 ? Math.floor(ft / grid) * grid : 0;
+};
+// The grapple ends when his turn ends in a later round than the one it started in.
+export const chainGrappleEnds = (flag, prior, priorActorUuid) =>
+    !!flag && !!prior && priorActorUuid === flag.by && (flag.round == null || Number(prior.round) > Number(flag.round));
+async function acheronsChain({workflow}) {
+    const me = wfToken(workflow);
+    const t = workflow.failedSaves?.first?.() ?? Array.from(workflow.failedSaves ?? [])[0];
+    if (!me || !t?.actor) return;
+    const name = workflow.item.name;
+    if (!chainFits(t.actor)) return ui.notifications.info(name + ': ' + t.document.name + ' is larger than Large; the chains can\'t hold it.');
+    const own = /grapple/i.test(workflow.activity?.identifier ?? '') || /grapple/i.test(workflow.activity?.name ?? '') ? 'grapple' : 'pull';
+    const grid = canvas?.scene?.grid?.distance ?? 5;
+    const feet = chainPullFeet(U().tokenUtils.getDistance(toDoc(me), toDoc(t)), grid);
+    const pull = [feet ? 'Pull ' + feet + ' ft toward ' + esc(workflow.actor.name) : 'Pull (already next to him)', 'pull'];
+    const grab = ['Grapple (until the end of his next turn)', 'grapple'];
+    const how = await U().dialogUtils.buttonDialog(name, esc(t.document.name) + ' failed the save.',
+        (own === 'grapple' ? [grab, pull] : [pull, grab]).concat([['Neither', '']]), {userId: firstOwner(workflow.actor)});
+    if (how === 'pull') {
+        if (feet) await U().tokenUtils.slideToken(toDoc(t), {sourceToken: toDoc(me), distance: -feet});
+        return;
+    }
+    if (how !== 'grapple') return;
+    const dc = workflow.activity?.save?.dc?.value ?? workflow.saveDC ?? '';
+    const by = workflow.actor.uuid;
+    const old = t.actor.effects.filter(e => e.flags?.[MODULE_ID]?.acheronsChain?.by === by);
+    for (const e of old) await e.delete().catch(() => {});
+    await U().effectUtils.createEffects(t.actor, [fx({name, img: workflow.item.img, origin: workflow.item.uuid, transfer: false,
+        statuses: ['grappled'], duration: {seconds: 12},
+        description: 'Grappled by ' + esc(workflow.actor.name) + '\'s infernal chains until the end of his next turn' + (dc ? ' (escape DC ' + dc + ')' : '') + '.',
+        flags: {[MODULE_ID]: {acheronsChain: {by, round: inCombat() ? game.combat.round : null}}}})]);
+    await say(workflow.actor, '<b>' + esc(name) + ':</b> ' + esc(t.document.name) + ' is grappled until the end of ' + esc(workflow.actor.name) + '\'s next turn' + (dc ? ' (escape DC ' + dc + ')' : '') + '.');
+}
+// Ends the grapple at the end of his next turn (active GM; Bloodrift's updateCombat / combat.previous pattern).
+// Out of combat it lasts 12 s of world time.
+async function chainTurnChange(combat, changed) {
+    if (!game.user.isGM || (game.users.activeGM && game.users.activeGM.id !== game.user.id)) return;
+    if (!combat?.started || !('turn' in changed || 'round' in changed)) return;
+    const prior = combat.previous;
+    const who = combat.combatants?.get?.(prior?.combatantId)?.actor?.uuid;
+    if (!who) return;
+    for (const tok of canvas?.scene?.tokens ?? []) for (const e of (tok.actor?.effects ?? []).filter(x => chainGrappleEnds(x.flags?.[MODULE_ID]?.acheronsChain, prior, who))) {
+        await e.delete().catch(() => {});
+    }
+}
 // Dispater's Supremacy: attacks against a creature carrying a seal get the item's effect (1 s).
 async function dispatersSupremacy({document: item, workflow}) {
     const t = firstTarget(workflow);
@@ -485,8 +592,9 @@ export const MACROS = {
     juggernautLegendaryResistance: {save: [{pass: 'actorBonus', macro: args => juggernautLR(args), priority: 50}]},
     combatMasteryLies: {roll: [{pass: 'actorPreambleComplete', macro: lies, priority: 25}]},
     infernalMajesty: {roll: [{pass: 'activityRollFinished', macro: infernalMajesty, priority: 50}]},
-    interdictBoonStyxsApathyEffect: {combat: [{pass: 'actorTurnStart', macro: styxTurnStart, priority: 50}, {pass: 'actorTurnEnd', macro: styxTurnEnd, priority: 50}]},
+    interdictBoonStyxsApathyEffect: {effect: [{pass: 'created', macro: styxCreated, priority: 50}], combat: [{pass: 'actorTurnStart', macro: styxTurnStart, priority: 50}, {pass: 'actorTurnEnd', macro: styxTurnEnd, priority: 50}]},
     interdictBoonDissOnslaught: {roll: [{pass: 'activityRollFinished', macro: dissOnslaught, priority: 50}]},
+    interdictBoonAcheronsChain: {roll: [{pass: 'activityRollFinished', macro: acheronsChain, priority: 50}]},
     interdictBoonVengefulShot: {roll: [{pass: 'activityRollFinished', macro: vengefulShot, priority: 50}]},
     interdictBoonImpalingShot: {roll: [{pass: 'actorRollFinished', macro: impalingShot, priority: 275}]},
     interdictBoonFlashOfBrimstone: {roll: [{pass: 'activityRollFinished', macro: brimstoneStep, priority: 50}]},
@@ -518,6 +626,7 @@ export function registerIllriggerFeatures() {
         if (foundry.utils.getProperty(changed, 'system.attributes.hp.value') !== 0) return;
         infernalMajestyDeath(actor).catch(err => console.error(TITLE + ' | Infernal Majesty death', err));
     });
+    Hooks.on('updateCombat', (combat, changed) => chainTurnChange(combat, changed).catch(err => console.error(TITLE + ' | Acheron\'s Chain', err)));
     registered = true;
     return true;
 }

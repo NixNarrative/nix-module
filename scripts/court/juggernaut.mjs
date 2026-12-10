@@ -16,6 +16,8 @@
 //     changes on his roll or by the switches, he dies, and when combat ends. One effect per creature per aura.
 //   - Aura Controls (GM-only activity, no action, no pip): a switch per aura, stored on his flag (disabledAuras),
 //     kept across combats. Switching the active aura off ends it at once; he has no aura until his next roll.
+//     Also an animation path per aura (1.8.0; paste a Sequencer database path), stored on his flag (auraAnims: {n: Sequencer path | 'none'};
+//     missing = automatic, the JB2A match below). Changing the active aura's animation replays it at once.
 //   - Lightning absorption: lightning damage heals him by the amount instead (Midi damage hook).
 //   - Legendary Actions (native pips, 1 each): Charge (30-ft line, 2d8 bludgeoning to each creature, DC 13 Dex
 //     save or Prone); Toss: Rock (ranged attack, 30 ft: 2d8 bludgeoning + Prone on a hit); Toss: Creature (melee
@@ -78,8 +80,24 @@ export const auraForRoll = (plan, total) => plan?.list?.length ? plan.list[Math.
 // Chat text for the mapping when fewer than 3 are on.
 export const mappingText = plan => plan.list.map((n, i) => (i + 1) + ' = ' + AURAS[n].name).join(', ');
 
+// ---------------------------------------------------------------- aura animation choice (pure, tested)
+// flags.nix-module.juggernaut.auraAnims: {n: a Sequencer database path or file path, or 'none'}. Missing / '' = automatic.
+export const ANIM_AUTO = '', ANIM_NONE = 'none';
+export const animChoiceOf = (cfg, n) => { const v = cfg?.auraAnims?.[Number(n)] ?? cfg?.auraAnims?.[String(n)]; return typeof v === 'string' ? v.trim() : ANIM_AUTO; };
+// The auraAnims object after the dialog: all three keys, '' = automatic.
+export const animChoicesFrom = values => Object.fromEntries([1, 2, 3].map(n => [n, String(values?.[n] ?? '').trim()]));
+
 // ---------------------------------------------------------------- no-save auras 2 / 3: who is in them (pure, tested)
-// juggs: [{tokenId, sceneId, aura, radius, alive}], tokens: [{id, sceneId, isJuggernaut}], dist(juggTokenId, tokenId) in feet.
+// 1.8.0 (Nix 2026-11-30): the auras only touch his enemies: the side opposite his token disposition (Hostile and
+// Secret = -1, Friendly = +1). Creatures on his side and Neutral ones are left alone. If he is Neutral (or a
+// disposition is unknown, e.g. tests): everyone, as before.
+const sideOf = d => { const n = Number(d); return n < 0 ? -1 : n > 0 ? 1 : 0; };
+export function auraAffects(jugDisposition, tokenDisposition) {
+    if (jugDisposition === undefined || jugDisposition === null) return true;
+    const j = sideOf(jugDisposition);
+    return j === 0 ? true : sideOf(tokenDisposition) === -j;
+}
+// juggs: [{tokenId, sceneId, aura, radius, alive, disposition}], tokens: [{id, sceneId, isJuggernaut, disposition}], dist(juggTokenId, tokenId) in feet.
 // Returns Map(tokenId -> Set of aura keys it should carry). The Juggernaut never carries his own (or another's).
 export function desiredPresence(juggs, tokens, dist) {
     const out = new Map();
@@ -87,7 +105,7 @@ export function desiredPresence(juggs, tokens, dist) {
         const keys = new Set();
         if (!t.isJuggernaut) for (const j of juggs) {
             const a = auraOf(j.aura);
-            if (!a || a.save || !j.alive || j.sceneId !== t.sceneId) continue;
+            if (!a || a.save || !j.alive || j.sceneId !== t.sceneId || !auraAffects(j.disposition, t.disposition)) continue;
             const d = Number(dist(j.tokenId, t.id));
             if (Number.isFinite(d) && d <= Number(j.radius ?? DEFAULTS.radius)) keys.add(a.key);
         }
@@ -237,10 +255,10 @@ async function syncPresence() {
     const placed = canvas.tokens.placeables.filter(t => t.actor);
     const sceneId = canvas.scene.id;
     const juggToks = placed.filter(t => jugOf(t.actor));
-    const juggs = juggToks.map(t => ({tokenId: t.id, sceneId, aura: Number(jugOf(t.actor).aura) || 0, radius: Number(jugOf(t.actor).radius ?? DEFAULTS.radius), alive: alive(t.actor), tok: t}));
+    const juggs = juggToks.map(t => ({tokenId: t.id, sceneId, aura: Number(jugOf(t.actor).aura) || 0, radius: Number(jugOf(t.actor).radius ?? DEFAULTS.radius), alive: alive(t.actor), tok: t, disposition: t.document?.disposition}));
     const byId = new Map(placed.map(t => [t.id, t]));
     const dist = (jId, tId) => cpr()?.tokenUtils?.getDistance?.(byId.get(jId), byId.get(tId));
-    const want = desiredPresence(juggs, placed.map(t => ({id: t.id, sceneId, isJuggernaut: !!jugOf(t.actor)})), dist);
+    const want = desiredPresence(juggs, placed.map(t => ({id: t.id, sceneId, isJuggernaut: !!jugOf(t.actor), disposition: t.document?.disposition})), dist);
     const done = new Set();
     for (const t of placed) {
         const actor = t.actor;
@@ -264,7 +282,7 @@ async function stripPresence(actor) {
 }
 function onTokenMoved(doc, changed) {
     if (!isActiveGM() || doc.parent?.id !== canvas?.scene?.id) return;
-    if (!['x', 'y', 'elevation', 'width', 'height', 'hidden'].some(k => k in (changed ?? {}))) return;
+    if (!['x', 'y', 'elevation', 'width', 'height', 'hidden', 'disposition'].some(k => k in (changed ?? {}))) return;
     if (!canvas.tokens.placeables.some(t => [2, 3].includes(Number(jugOf(t.actor)?.aura))) && !doc.actor?.effects?.some(e => e.flags?.[MODULE_ID]?.[PRESENCE])) return;
     queueSync(250);
 }
@@ -275,20 +293,43 @@ function onTokenChange(doc) {
 
 // ---------------------------------------------------------------- aura state on the Juggernaut
 const animName = tok => 'Juggernaut Aura ' + (tok?.document?.id ?? tok?.id ?? '');
-function pickAnim(a) {
+function dbEntries() {
     try {
         const db = globalThis.Sequencer?.Database;
-        if (!db) return null;
+        if (!db) return [];
         const all = db.publicFlattenedEntries ?? db.flattenedEntries ?? [];
-        const list = Array.isArray(all) ? all : Array.from(all ?? []);
-        for (const re of [...a.anim, /template_circle\.aura/]) { const hit = list.find(p => re.test(String(p))); if (hit) return hit; }
+        return Array.isArray(all) ? all : Array.from(all ?? []);
+    } catch { return []; }
+}
+// The automatic pick: the first JB2A entry matching the aura's colour.
+function autoAnim(a) {
+    const list = dbEntries();
+    for (const re of [...a.anim, /template_circle\.aura/]) { const hit = list.find(p => re.test(String(p))); if (hit) return hit; }
+    return null;
+}
+// True when a pasted path will play: a file path, or an entry in Sequencer's database.
+function pickAnimExact(choice) {
+    try {
+        if (/[\/\\]|\.(webm|webp|png|gif|mp4|jpe?g)$/i.test(choice)) return true;
+        return !!globalThis.Sequencer?.Database?.entryExists?.(choice) || dbEntries().includes(choice);
+    } catch { return false; }
+}
+// choice: '' automatic, 'none', or a path. A database path that isn't there (JB2A swapped out) falls back to automatic.
+function pickAnim(a, choice = ANIM_AUTO) {
+    try {
+        if (choice === ANIM_NONE) return null;
+        if (choice) {
+            if (pickAnimExact(choice)) return choice;
+            console.warn(TITLE + ' | Juggernaut aura animation "' + choice + '" not found in Sequencer\'s database: using the automatic one.');
+        }
+        return autoAnim(a);
     } catch { /* optional */ }
     return null;
 }
 async function endAnim(tok) { try { if (globalThis.Sequencer && tok) await Sequencer.EffectManager.endEffects({name: animName(tok)}); } catch { /* none playing */ } }
-function playAnim(tok, a, radius) {
+function playAnim(tok, a, radius, choice = ANIM_AUTO) {
     try {
-        const file = pickAnim(a);
+        const file = pickAnim(a, choice);
         if (!file || !tok || !globalThis.Sequence) return;
         const dist = canvas.scene?.grid?.distance || 5;
         const across = (radius * 2) / dist + (tok.document?.width ?? 3);
@@ -317,8 +358,28 @@ export async function setAura(actor, n) {
     await actor.update({['flags.' + MODULE_ID + '.' + FLAG + '.aura']: Number(n)});
     const tok = tokenOf(actor);
     await endAnim(tok);
-    playAnim(tok, a, radius);
+    playAnim(tok, a, radius, animChoiceOf(cfg, n));
     queueSync(0);
+}
+// Replays the active aura's animation (after its choice changed in Aura Controls).
+export async function replayAuraAnim(actor) {
+    const cfg = jugOf(actor), a = auraOf(cfg?.aura);
+    const tok = tokenOf(actor);
+    await endAnim(tok);
+    if (a && alive(actor)) playAnim(tok, a, Number(cfg?.radius ?? DEFAULTS.radius), animChoiceOf(cfg, cfg.aura));
+}
+// A few seconds of an animation on his token, for the picker's Preview button (not persisted, separate name).
+function previewAnim(tok, a, radius, choice) {
+    try {
+        if (!tok || !globalThis.Sequence) return false;
+        const file = pickAnim(a, choice);
+        if (!file) return false;
+        const dist = canvas.scene?.grid?.distance || 5;
+        const across = (radius * 2) / dist + (tok.document?.width ?? 3);
+        new Sequence().effect().file(file).attachTo(tok).size(across, {gridUnits: true}).duration(4000).name(animName(tok) + ' Preview')
+            .belowTokens().fadeIn(300).fadeOut(500).play();
+        return true;
+    } catch (err) { console.warn(TITLE + ' | Juggernaut aura preview', err); return false; }
 }
 export async function rollAura(actor, why) {
     const cfg = jugOf(actor);
@@ -370,18 +431,60 @@ export async function openAuraControls(actor) {
     const cfg = jugOf(actor);
     if (!cfg) return false;
     const dis = disabledOf(cfg), cur = Number(cfg.aura) || 0;
+    const radius = Number(cfg?.radius ?? DEFAULTS.radius);
+    const hasSeq = !!globalThis.Sequencer?.Database && !!globalThis.Sequence;
+    const animField = n => {
+        const a = AURAS[n], choice = animChoiceOf(cfg, n), auto = autoAnim(a);
+        return '<div style="display:flex;gap:.35em;align-items:center;margin:.15em 0 .5em 1.9em">'
+            + '<small style="white-space:nowrap">Animation:</small>'
+            + '<input type="text" name="anim' + n + '" value="' + esc(choice) + '" spellcheck="false" autocomplete="off" style="flex:1;min-width:0"'
+            + ' placeholder="' + esc('Automatic' + (auto ? ': ' + auto : '')) + '" title="Paste a Sequencer database path (or a file path). Empty = automatic, none = no animation.">'
+            + '<button type="button" data-nix-preview="' + n + '" title="Play it on his token for a few seconds" style="flex:0 0 auto;width:auto;padding:0 .5em">'
+            + '<i class="fa-solid fa-eye"></i></button></div>';
+    };
     const rows = [1, 2, 3].map(n => {
         const a = AURAS[n];
-        return '<label style="display:flex;gap:.5em;align-items:flex-start;margin:.35em 0"><input type="checkbox" name="aura' + n + '"' + (dis.has(n) ? '' : ' checked') + '>'
-            + '<span><b>' + n + '. ' + esc(a.name) + '</b>' + (n === cur ? ' <i>(active now)</i>' : '') + '<br><small>' + esc(a.short) + '</small></span></label>';
+        return '<label style="display:flex;gap:.5em;align-items:flex-start;margin:.35em 0 0"><input type="checkbox" name="aura' + n + '"' + (dis.has(n) ? '' : ' checked') + '>'
+            + '<span><b>' + n + '. ' + esc(a.name) + '</b>' + (n === cur ? ' <i>(active now)</i>' : '') + '<br><small>' + esc(a.short) + '</small></span></label>'
+            + (hasSeq ? animField(n) : '');
     }).join('');
     const content = '<p>Active now: <b>' + (cur ? esc(AURAS[cur].name) : 'no aura') + '</b>.</p>'
-        + '<p>Ticked = its device still works. Untick an aura when its device is destroyed: it is left out of his roll, and ends at once if it is the active one.</p>' + rows;
-    const res = await foundry.applications.api.DialogV2.wait({window: {title: 'Aura Controls: ' + actor.name}, position: {width: 460}, content, rejectClose: false,
-        buttons: [{action: 'apply', label: 'Apply', icon: 'fa-solid fa-check', default: true, callback: (ev, button) => [1, 2, 3].map(n => !!button.form?.elements?.['aura' + n]?.checked)},
+        + '<p>Ticked = its device still works. Untick an aura when its device is destroyed: it is left out of his roll, and ends at once if it is the active one.</p>'
+        + (hasSeq ? '<p><small>Animation: paste a Sequencer database path (e.g. from the Sequencer Database Viewer) or a file path. Empty = automatic (the JB2A aura in its colour, shown greyed), <b>none</b> = no animation. The eye button previews it on his token.</small></p>'
+            : '<p><small>Animations need Sequencer (and JB2A): not active, so there is no animation picker.</small></p>')
+        + rows;
+    const render = ev => {
+        const root = ev?.target?.element ?? ev?.element ?? null;
+        root?.querySelectorAll?.('[data-nix-preview]')?.forEach(b => b.addEventListener('click', e => {
+            e.preventDefault();
+            const n = Number(b.dataset.nixPreview), field = root.querySelector('input[name="anim' + n + '"]');
+            const choice = String(field?.value ?? ANIM_AUTO).trim();
+            if (choice === ANIM_NONE) { ui.notifications.info('Aura Controls: no animation for ' + AURAS[n].name + '.'); return; }
+            if (choice && !pickAnimExact(choice)) { ui.notifications.warn('Aura Controls: "' + choice + '" isn\'t in Sequencer\'s database.'); return; }
+            if (!previewAnim(tokenOf(actor), AURAS[n], radius, choice)) ui.notifications.warn('Aura Controls: nothing to preview (no token on this scene, or no automatic match).');
+        }));
+    };
+    const res = await foundry.applications.api.DialogV2.wait({window: {title: 'Aura Controls: ' + actor.name}, position: {width: 520}, content, rejectClose: false, render,
+        buttons: [{action: 'apply', label: 'Apply', icon: 'fa-solid fa-check', default: true, callback: (ev, button) => {
+            const el = button.form?.elements;
+            return {on: [1, 2, 3].map(n => !!el?.['aura' + n]?.checked),
+                anims: hasSeq ? Object.fromEntries([1, 2, 3].map(n => [n, el?.['anim' + n]?.value ?? animChoiceOf(cfg, n)])) : null};
+        }},
             {action: 'cancel', label: 'Cancel', icon: 'fa-solid fa-xmark'}]});
-    if (!Array.isArray(res)) return false;
-    for (const n of [1, 2, 3]) if (res[n - 1] === dis.has(n)) await setAuraEnabled(actor, n, res[n - 1]);
+    if (!res || !Array.isArray(res.on)) return false;
+    if (res.anims) {
+        const next = animChoicesFrom(res.anims);
+        for (const n of [1, 2, 3]) if (/^none$/i.test(next[n])) next[n] = ANIM_NONE;
+        const changed = [1, 2, 3].filter(n => next[n] !== animChoiceOf(cfg, n));
+        const bad = changed.filter(n => next[n] && next[n] !== ANIM_NONE && !pickAnimExact(next[n]));
+        if (bad.length) ui.notifications.warn('Aura Controls: not in Sequencer\'s database, saved anyway (automatic plays until it is): ' + bad.map(n => AURAS[n].name + ' = ' + next[n]).join('; '));
+        if (changed.length) {
+            // All three written ('' = automatic), so the update's merge can't leave an old pick behind (no key deletion: v13 / v14 differ).
+            await actor.update({['flags.' + MODULE_ID + '.' + FLAG + '.auraAnims']: next});
+            if (changed.includes(cur) && res.on[cur - 1]) await replayAuraAnim(actor);
+        }
+    }
+    for (const n of [1, 2, 3]) if (res.on[n - 1] === dis.has(n)) await setAuraEnabled(actor, n, res.on[n - 1]);
     return true;
 }
 
@@ -417,6 +520,7 @@ async function onUpdateCombat(combat, changed) {
             if (!auraOf(n)?.save || !alive(j)) continue;     // only Laughter asks for a save; 2 and 3 are presence effects
             const jt = tokenOf(j);
             if (!jt || jt.document?.parent?.id !== tok.document?.parent?.id) continue;
+            if (!auraAffects(jt.document?.disposition, tok.document?.disposition)) continue;   // 1.8.0: his enemies only
             const dist = cpr()?.tokenUtils?.getDistance?.(jt, tok);
             if (!(Number(dist) <= Number(jugOf(j).radius ?? DEFAULTS.radius))) continue;
             await auraSave(j, jt, tok, n);

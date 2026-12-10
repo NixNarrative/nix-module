@@ -11,12 +11,15 @@
 //     sunlight.mjs (it reads Vampire Weakness as a Sunlight Sensitivity that covers every check).
 //   - Running Water: 20 acid when it ENDS its turn in running water: a Region named "Running Water" (or flagged
 //     flags.nix-module.runningWater), drawn by the GM over the river.
+//   - Sunlight Hypersensitivity (1.8.0: Vampire Nightbringer, 2014 vampires, Bodak; no installer needed): the same start
+//     of turn sunlight damage, with the number on its own item (Nightbringer 10). No running water. A creature with both
+//     features takes Vampire Weakness's damage only.
 //   - Stake to the Heart, Forbiddance: the GM's call (the item's Staked button applies Paralyzed until deleted).
 //  Damage goes through dnd5e's actor.applyDamage (resistance / immunity apply), on the active GM, with a chat line.
 //  API: game.modules.get('nix-module').api.vampireWeakness
 // =====================================================================
 import {MODULE_ID, TITLE} from './constants.mjs';
-import {centerOf, ftPerPx, inSunlight, isVampireWeakness, regionTest, sunlightSources} from './sunlight.mjs';
+import {centerOf, ftPerPx, hypersensitivityDamage, inSunlight, isHypersensitivity, isVampireWeakness, regionTest, sunlightSources} from './sunlight.mjs';
 
 export const DAMAGE = Object.freeze({sun: {value: 20, type: 'radiant', why: 'starts its turn in sunlight'}, water: {value: 20, type: 'acid', why: 'ends its turn in running water'}});
 const isActiveGM = () => game.user.isGM && (!game.users.activeGM || game.users.activeGM.id === game.user.id);
@@ -24,6 +27,14 @@ const isActiveGM = () => game.user.isGM && (!game.users.activeGM || game.users.a
 // ---------------------------------------------------------------- pure helpers (tested)
 export const weaknessOf = actor => Array.from(actor?.items ?? []).find(isVampireWeakness) ?? null;
 export const isRunningWater = doc => !!doc?.flags?.[MODULE_ID]?.runningWater || /\brunning water\b/i.test(String(doc?.name ?? ''));
+// What sunlight does to this creature at the start of its turn: {item, dmg}, or null.
+export function sunDamageOf(actor) {
+    const vw = weaknessOf(actor);
+    if (vw) return {item: vw, dmg: DAMAGE.sun};
+    const hs = Array.from(actor?.items ?? []).find(isHypersensitivity);
+    const value = hs ? hypersensitivityDamage(hs) : null;
+    return value ? {item: hs, dmg: {...DAMAGE.sun, value}} : null;
+}
 // Which damage this turn edge deals: 'start' + in sunlight, or 'end' + in running water.
 export function turnDamage(edge, {sun = false, water = false} = {}) {
     if (edge === 'start' && sun) return DAMAGE.sun;
@@ -81,8 +92,8 @@ async function onUpdateCombat(combat, changed) {
         if (pItem) { const tok = tokenOn(prev, scene); await hurt(prev.actor, tok, weaknessAt(tok, 'end'), pItem); }
         // Start of this creature's turn: sunlight.
         const cur = combat.combatant;
-        const cItem = weaknessOf(cur?.actor);
-        if (cItem) { const tok = tokenOn(cur, scene); await hurt(cur.actor, tok, weaknessAt(tok, 'start'), cItem); }
+        const sun = sunDamageOf(cur?.actor);
+        if (sun) { const tok = tokenOn(cur, scene); if (weaknessAt(tok, 'start')) await hurt(cur.actor, tok, sun.dmg, sun.item); }
     } catch (err) { console.error(TITLE + ' | Vampire Weakness', err); }
 }
 
@@ -91,5 +102,5 @@ export function registerVampireWeakness() {
     if (registered) return null;
     registered = true;
     Hooks.on('updateCombat', onUpdateCombat);
-    return {DAMAGE, weaknessOf, isRunningWater, turnDamage, movedForward, runningWaterSources, weaknessAt, hurt};
+    return {DAMAGE, weaknessOf, isRunningWater, turnDamage, sunDamageOf, movedForward, runningWaterSources, weaknessAt, hurt};
 }

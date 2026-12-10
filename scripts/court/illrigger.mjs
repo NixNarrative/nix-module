@@ -170,6 +170,51 @@ export function soulsDoomBonus(actor) {
     return total;
 }
 
+// 1.8.0 (Nix 2026-12-10, Sydmore v14): Soul's Doom goes INTO the damage roll, the way Great Weapon Master's
+// bonus does, not as a separate "takes 5 extra damage" line. dnd5e.preRollDamageV2 (on whichever client rolls)
+// adds "+X" to the first damage roll when every creature it is rolled against carries Soul's Doom with the same
+// X; it then tells the GM (socket), whose damage handler (flush) skips its separate line for that damage.
+// Anything else (mixed targets, damage that isn't rolled: ongoing effects, macros) keeps the separate line.
+// Nix Fix's own burn rolls already carry it in burnFormula (flat), so they are left alone here.
+const DOOM_CHANNEL = 'module.' + MODULE_ID;
+const DOOM_MSG = 'soulsDoomFolded';
+const DOOM_FOLD_MS = 2 * 60 * 1000;           // a folded roll's damage is applied within this (by hand from the card too)
+const doomFolded = new Map();                 // targetActorUuid -> expiry (GM)
+function noteFolded(uuids) { for (const u of uuids ?? []) doomFolded.set(u, Date.now() + DOOM_FOLD_MS); }
+function takeFolded(actor) {
+    const t = doomFolded.get(actor.uuid);
+    doomFolded.delete(actor.uuid);
+    return !!t && t > Date.now();
+}
+function rollTargets(activity, config) {
+    let wf;
+    try { wf = config.workflow ?? globalThis.MidiQOL?.Workflow?.getWorkflow?.(activity.uuid); } catch { wf = undefined; }
+    const set = wf ? (activity.type === 'attack' ? wf.hitTargets : (wf.hitTargets?.size ? wf.hitTargets : wf.targets)) : game.user?.targets;
+    return Array.from(set ?? []).filter(t => t?.actor);
+}
+export function onPreRollDamageDoom(config) {
+    try {
+        const activity = config?.subject, item = activity?.item;
+        if (!activity || activity.type === 'heal' || !Array.isArray(config.rolls) || !config.rolls.length) return;
+        if (item?.flags?.[MODULE_ID]?.burnRoll) return;
+        if (config.rolls.some(r => r?.options?.nixSoulsDoom)) return;
+        const targets = rollTargets(activity, config);
+        if (!targets.length) return;
+        const xs = targets.map(t => soulsDoomBonus(t.actor));
+        if (!(xs[0] > 0) || xs.some(x => x !== xs[0])) return;
+        const first = config.rolls[0];
+        if (!Array.isArray(first?.parts)) return;
+        first.parts.push(String(xs[0]));
+        first.options = {...(first.options ?? {}), nixSoulsDoom: true};
+        const uuids = targets.map(t => t.actor.uuid);
+        if (isActiveGM()) noteFolded(uuids);
+        else game.socket?.emit(DOOM_CHANNEL, {nix: DOOM_MSG, uuids});
+    } catch (err) { console.error(TITLE + ' | Soul\'s Doom (damage roll)', err); }
+}
+function onDoomSocket(msg) {
+    if (msg?.nix === DOOM_MSG && isActiveGM()) noteFolded(msg.uuids);
+}
+
 // The burn formula for n seals (pure; exported for tests).
 export function burnFormula({dice, n, deathstrike = false, hellsAssassin = false, trueName = false, axiomatic = 0, flat = 0}) {
     const rr = hellsAssassin ? 'r<3' : '';
@@ -183,19 +228,35 @@ export function burnFormula({dice, n, deathstrike = false, hellsAssassin = false
 
 // ---------------------------------------------------------------- damage we apply ourselves
 // Damage Nix Fix applies (burns, Soul's Doom) mustn't open another dialog.
-const inFlight = new Map();     // actorUuid -> [expiry...]
-function markInFlight(actor, times = 1) {
+// 1.8.0 (Nix 2026-12-10, Sydmore): a roll Nix Fix makes itself is held "in flight" until it has finished
+// (manual dice, other windows in the way), then for IN_FLIGHT_GRACE_MS more, instead of a fixed 6 s: a
+// slow burn roll ran past the 6 s and its damage then got Soul's Doom a second time.
+const IN_FLIGHT_GRACE_MS = 2000;
+const inFlight = new Map();     // actorUuid -> [{expires, lost}...]
+function markInFlight(actor, times = 1, ms = IN_FLIGHT_MS) {
     const list = inFlight.get(actor.uuid) ?? [];
-    for (let i = 0; i < times; i++) list.push(Date.now() + IN_FLIGHT_MS);
+    const made = Array.from({length: times}, () => ({expires: Date.now() + ms, lost: 0}));
+    list.push(...made);
     inFlight.set(actor.uuid, list);
+    return made;
 }
-function consumeInFlight(actor) {
-    const list = (inFlight.get(actor.uuid) ?? []).filter(t => t > Date.now());
+// Held until releaseInFlight (the roll is done).
+const holdInFlight = actor => markInFlight(actor, 1, Infinity)[0];
+function releaseInFlight(actor, entry) {
+    if ((inFlight.get(actor.uuid) ?? []).includes(entry)) entry.expires = Date.now() + IN_FLIGHT_GRACE_MS;
+}
+function consumeInFlight(actor, lost = 0) {
+    const list = (inFlight.get(actor.uuid) ?? []).filter(t => t.expires > Date.now());
     if (!list.length) { inFlight.delete(actor.uuid); return false; }
-    list.shift();
+    list.shift().lost += lost;
     if (list.length) inFlight.set(actor.uuid, list); else inFlight.delete(actor.uuid);
     return true;
 }
+// v14: CAT hands a roll to the actor's first owner (Sydmore: his player) and waits only Midi's reaction
+// timeout for it; past that the burn still lands but Nix Fix never hears back (no Exsanguinate). Its rolls
+// stay on the GM's client (flush and the boons run there), so the wait has no timeout.
+const onThisClient = (o = {}) => isCat() ? {...o, userId: game.user.id} : o;
+export const _test = {onThisClient, doomFolded, inFlightCount: actor => (inFlight.get(actor.uuid) ?? []).filter(t => t.expires > Date.now()).length};
 
 // A one-off damage activity rolled by the Illrigger through Midi (card, resistances, concentration...).
 async function rollDamage(owner, targetToken, formula, type, name, img) {
@@ -207,9 +268,13 @@ async function rollDamage(owner, targetToken, formula, type, name, img) {
             damage: {parts: [{custom: {enabled: true, formula}, types: [type]}], critical: {allow: false}}}}},
         flags: {[MODULE_ID]: {burnRoll: true}, autoanimations: {isEnabled: false, version: 5}}
     };
-    markInFlight(targetToken.actor);
-    const wf = await cpr().workflowUtils.syntheticItemDataRoll(itemData, owner, [targetToken]);
-    return wf?.damageTotal ?? wf?.damageList?.[0]?.totalDamage ?? 0;
+    const held = holdInFlight(targetToken.actor);
+    let wf;
+    try { wf = await cpr().workflowUtils.syntheticItemDataRoll(itemData, owner, [targetToken], onThisClient()); }
+    catch (err) { console.warn(TITLE + ' | burn roll', err); }
+    finally { releaseInFlight(targetToken.actor, held); }
+    // The HP it actually took is the fallback when the workflow doesn't come back.
+    return wf?.damageTotal ?? wf?.damageList?.[0]?.totalDamage ?? held.lost ?? 0;
 }
 
 // Unleash Hell (1.7.1, Nix): a dark purple blast on the burned creature, 5 ft beyond its edges.
@@ -333,6 +398,32 @@ export function boonsFor(owner, targetToken) {
     return out;
 }
 
+// Bedevil (v14): "Bedevil (−X)" on the creature: −X to its next saving throw (DAE isSave), 1 minute at most.
+export function bedevilData(owner, item) {
+    const x = Number(owner?.system?.attributes?.prof) || 0;
+    return fx({name: 'Bedevil (−' + x + ')', img: item?.img || 'icons/magic/unholy/hand-claw-fire-blue.webp', transfer: false, origin: item?.uuid ?? owner?.uuid,
+        description: owner?.name + '\'s Bedevil: −' + x + ' to the next saving throw (Nix Fix).',
+        duration: {seconds: 60, rounds: 10}, changes: [{key: 'system.bonuses.abilities.save', mode: MODES.ADD, value: '-' + x, priority: 20}],
+        flags: {dae: {specialDuration: ['isSave']}, [MODULE_ID]: {bedevil: owner?.uuid ?? true}}});
+}
+// Backs up DAE's isSave: the save that used the penalty removes it (dnd5e.rollSavingThrow, on the rolling client).
+export function onSavingThrowBedevil(rolls, data) {
+    const a = data?.subject;
+    if (!a?.isOwner || !rolls?.length) return;
+    const ids = (a.effects ?? []).filter(e => e.flags?.[MODULE_ID]?.bedevil).map(e => e.id);
+    if (ids.length) setTimeout(() => {
+        const left = ids.filter(id => a.effects.get?.(id) ?? a.effects.find?.(e => e.id === id));
+        if (left.length) a.deleteEmbeddedDocuments('ActiveEffect', left).catch(() => {});
+    }, 250);
+}
+async function bedevilEffect(owner, token, item) {
+    const old = token.actor.effects.filter(e => e.flags?.[MODULE_ID]?.bedevil);
+    if (old.length) await token.actor.deleteEmbeddedDocuments('ActiveEffect', old.map(e => e.id));
+    await token.actor.createEmbeddedDocuments('ActiveEffect', [bedevilData(owner, item)]);
+    await ChatMessage.create({speaker: ChatMessage.getSpeaker({actor: owner}),
+        content: '<b>Bedevil:</b> ' + esc(token.document.name) + ' has −' + (owner.system.attributes.prof ?? 0) + ' on its next saving throw.'});
+}
+
 // Boons ride on the burn: they spend the turn's Interdict Boons use, never another seal (1.7.1, Nix).
 // Chris's Premades' boon items consume a Baleful Interdict seal too, so their resources aren't consumed here.
 async function spendBoonUse(owner) {
@@ -345,11 +436,15 @@ async function runBoons(row, dealt, type) {
     if (boons.bedevil || boons.styx || boons.unleash || boons.soulEater) await spendBoonUse(owner);
     if (boons.bedevil) {
         const it = boonItem(owner, 'interdictBoonBedevil', /bedevil/i);
-        if (it) await u.workflowUtils.syntheticItemRoll(it, [token], {consumeUsage: true, consumeResources: false});
+        // 1.8.0 (Nix 2026-12-10, Valintina v14): rolling the D&D Beyond item asked which of its activities to use
+        // (an extra popup) and none of them applied anything. On v14 Nix Fix puts the penalty on the creature
+        // itself: −proficiency bonus to its next saving throw, gone after that save.
+        if (isCat()) await bedevilEffect(owner, token, it);
+        else if (it) await u.workflowUtils.syntheticItemRoll(it, [token], onThisClient({consumeUsage: true, consumeResources: false}));
     }
     if (boons.styx) {
         const it = boonItem(owner, 'interdictBoonStyxsApathy', /styx'?s apathy/i);
-        if (it) { await u.workflowUtils.syntheticItemRoll(it, [token], {consumeUsage: true, consumeResources: false}); await setReaction(owner); }
+        if (it) { await u.workflowUtils.syntheticItemRoll(it, [token], onThisClient({consumeUsage: true, consumeResources: false})); await setReaction(owner); }
     }
     if (boons.unleash && dealt > 0) {
         const it = boonItem(owner, 'interdictBoonUnleashHell', /unleash hell/i);
@@ -358,9 +453,10 @@ async function runBoons(row, dealt, type) {
         if (act && near.length) {
             const data = foundry.utils.deepClone(act.toObject());
             if (data.damage?.parts?.[0]) { data.damage.parts[0].bonus = String(dealt); data.damage.parts[0].types = [type]; data.damage.parts[0].number = null; }
-            near.forEach(t => markInFlight(t.actor));
+            const held = near.map(t => [t.actor, holdInFlight(t.actor)]);
             // 1.7.1: the splash is seal damage too, so it ignores resistance like the burn (Superior Interdict).
-            await withSuperiorInterdict(owner, () => u.workflowUtils.syntheticActivityDataRoll(data, it, owner, near, {consumeUsage: true, consumeResources: false}));
+            try { await withSuperiorInterdict(owner, () => u.workflowUtils.syntheticActivityDataRoll(data, it, owner, near, onThisClient({consumeUsage: true, consumeResources: false}))); }
+            finally { for (const [a, e] of held) releaseInFlight(a, e); }
         }
         unleashAnimation(token);
         await setReaction(owner);
@@ -579,7 +675,7 @@ function onUpdateActor(actor, changed, options) {
     const now = actor.system.attributes.hp;
     const lost = (before.value + (before.temp || 0)) - (now.value + (now.temp || 0));
     if (!(lost > 0) || options.isRest) return;
-    if (consumeInFlight(actor)) return;
+    if (consumeInFlight(actor, lost)) { doomFolded.delete(actor.uuid); return; }
     pending.set(actor.uuid, {actor, lost: (pending.get(actor.uuid)?.lost ?? 0) + lost});
     clearTimeout(timer);
     timer = setTimeout(flush, EVENT_WINDOW);
@@ -592,8 +688,8 @@ async function flush() {
     for (const {actor} of batch) {
         const token = tokenOf(actor);
         if (!token) continue;
-        // Soul's Doom: every kind of damage.
-        const sd = soulsDoomBonus(actor);
+        // Soul's Doom: every kind of damage; already in the roll when onPreRollDamageDoom folded it in.
+        const sd = takeFolded(actor) ? 0 : soulsDoomBonus(actor);
         if (sd > 0) {
             markInFlight(actor);
             await cpr().workflowUtils.applyDamage([token], sd, 'none');
@@ -626,7 +722,6 @@ async function flush() {
     const names = Array.from(new Set(rows.map(r => r.token.document.name)));
     const tnNote = bonusSeals.map(b => '<br><i>' + esc(b.itemName) + ': natural ' + b.d20 + ', ' + b.n + ' free seal' + (b.n > 1 ? 's' : '') + ' on ' + esc(b.token.document.name) + ' (placed after this).</i>').join('');
     const picks = await decide(TITLE + ': Baleful Interdict', esc(names.join(', ')) + (names.length > 1 ? ' take' : ' takes') + ' damage.' + tnNote, rows, extras);
-    if (picks) for (const x of extras) await x.apply().catch(err => console.error(TITLE + ' | brawl', err));
     // Skipped with Deathstrike used: it still burns one seal (doubled dice).
     const burns = picks ?? rows.filter(r => r.deathstrikeDone && r.have)
         .map(r => ({owner: r.owner, token: r.token, n: 1, type: lastType.get(r.owner.uuid) ?? 'necrotic', deathstrike: true, boons: {}}));
@@ -635,6 +730,10 @@ async function flush() {
         if (!p.place || !p.hit || !canPlace(p.owner, p.token)) continue;   // once per turn, even with several targets ticked
         await placeSeal(p.owner, p.token, 1).catch(err => console.error(TITLE + ' | place seal', err));
     }
+    // 1.8.0 (Nix 2026-12-10, Sydmore): the push / grapple come AFTER the burns and the new seal. They ran
+    // first: the grapple's save offered Haemal Exchange, which burned the seal picked here, and this burn
+    // (with its Exsanguinate) then found no seal left.
+    if (picks) for (const x of extras) await x.apply().catch(err => console.error(TITLE + ' | brawl', err));
     await placeBonusSeals(bonusSeals);
 }
 async function placeBonusSeals(list) {
@@ -733,5 +832,8 @@ export function registerIllrigger() {
     Hooks.on('updateActor', onUpdateActor);
     Hooks.on('createActiveEffect', onCreateEffect);
     Hooks.on('dnd5e.preRollDamageV2', onPreRollDamage);
+    Hooks.on('dnd5e.preRollDamageV2', onPreRollDamageDoom);
+    Hooks.on('dnd5e.rollSavingThrow', onSavingThrowBedevil);
+    game.socket?.on(DOOM_CHANNEL, onDoomSocket);
     return {cfgOf, sealRange, inReach, sealsOn, sealsOf, sealDice, placeSeal, executeRow, burnAll, canPlace, burnFormula, isSeal, promptBurn, moveSeals, trueNameSeals, normalizeSeals, sealOwner};
 }

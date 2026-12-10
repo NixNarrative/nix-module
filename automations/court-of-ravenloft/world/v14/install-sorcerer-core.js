@@ -8,6 +8,9 @@
 //    Careful, Distant, Extended, Heightened, Quickened, Transmuted, Twinned:
 //      click the option, pick a castable spell it fits, the spell is cast at once.
 //      Cancelling the list refunds the Sorcery Points.
+//    Twinned (1.8.0): two creatures already targeted: cast on the first, the second added after Midi's
+//      target-count check. A cast Midi refuses or whose window is cancelled refunds the point.
+//    Heightened / Twinned pickers (1.8.0): the picked row gets the target marker (scripts/target-preview.mjs).
 //    Empowered: click it BEFORE the spell (alone, or before another option).
 //      The next spell that rolls damage rerolls up to Cha mod of its lowest dice.
 //      Doesn't count as the one Metamagic per spell (2024). Unused = refunded
@@ -169,14 +172,45 @@ const H = (function nixSorcerer14() {
         }
         await documentUtils.update(spell, upd);
     };
+    // 1.8.0: hidden tag that turns on Nix Fix's target marker preview in a CAT target picker (scripts/target-preview.mjs).
+    const previewTag = () => game.modules.get('nix-module')?.api?.targetPreview?.TAG ?? '';
+    // 1.8.0 Twinned (Nix 2026-11-29, Hold Monster): Midi refuses a cast with more targets than the spell's own count
+    // (Hold Monster: "1") in preTargetingChecks, before any macro runs, so with two creatures targeted the cast never
+    // started. The first targeted creature stays the cast's target; the second goes on the primed Twinned effect and
+    // its actorPreambleComplete hook adds it back after Midi's check. A third or more are left out.
+    const twinSplit = targets => {
+        const list = [...(targets ?? [])].filter(t => t?.actor);
+        return {first: list[0] ?? null, second: list[1] ?? null, extra: list.slice(2)};
+    };
     // Cast the chosen spell once this Metamagic use has finished. A primed
     // Distant Spell stretches its range first. One fitting activity: use it;
     // several: the normal activity chooser.
-    const cast = async (a, spell, fits = () => true) => {
+    // A primed Twinned Spell with 2+ creatures targeted: the split above. {primedId, wf}: if the spell never gets going
+    // (Midi refused it, or its window was cancelled: use() resolves false / undefined, dnd5e Item#use + Midi use)
+    // and that option's primed effect is still waiting, it is removed and the points refunded.
+    const cast = async (a, spell, fits = () => true, {primedId, wf} = {}) => {
         if (getFx(a, MM.distant.id) && await distantApply(spell)) spell = a.items.get(spell.id) ?? spell;
         const list = acts(spell).filter(fits);
         const act = list.length === 1 ? list[0] : null;
-        setTimeout(() => act ? act.use() : spell.use(), 250);
+        const twin = getFx(a, MM.twinned.id);
+        const {second, extra} = twin ? twinSplit(game.user.targets) : {};
+        if (second) {
+            await documentUtils.update(twin, {'flags.world.twinnedSecond': second.document.uuid});
+            second.setTarget(false, {releaseOthers: false});
+            if (extra.length) ui.notifications.warn('Twinned Spell: only ' + second.document.name + ' is twinned; '
+                + extra.map(t => t.document.name).join(', ') + ' left out.');
+        }
+        setTimeout(async () => {
+            let used = null;
+            try { used = await (act ? act.use() : spell.use()); } catch (e) { console.error('Nix Fix | ' + spell.name, e); }
+            if (used) return;
+            const left = getFx(a, MM.twinned.id);
+            if (second && left?.flags?.world?.twinnedSecond) {
+                second.setTarget(true, {releaseOthers: false});
+                await documentUtils.update(left, unset('flags.world.twinnedSecond'));
+            }
+            if (primedId && wf && getFx(a, primedId)) await refund(a, wf, primedId, spell.name + ' was not cast.');
+        }, 250);
     };
     // CAT embedded macro entry.
     const entry = (name, event, pass, priority, fn) => ({name, event, pass, macros: [{priority, macro: wrap(fn)}]});
@@ -184,7 +218,7 @@ const H = (function nixSorcerer14() {
     // (save "bonus" passes return the new roll).
     const wrap = fn => 'const H = (' + nixSorcerer14.toString() + ')();\nreturn await (' + fn.toString() + ')();';
     return {MM, SIX, typesFor, baseName, keyOf, points, acts, getFx, owner, unset, castable, forcesSave, damageTypes, lasting, ranged, actionAct,
-        twinnable, costOf, chat, picked, makeEffect, refund, primeOnly, pick, distantApply, distantRestore, cast, entry, wrap};
+        twinnable, costOf, chat, picked, makeEffect, refund, primeOnly, pick, distantApply, distantRestore, previewTag, twinSplit, cast, entry, wrap};
 })();
 
 // ===========================================================================
@@ -435,9 +469,11 @@ const heightened = async () => {
         await documentUtils.deleteDocument(primed);
         let pick = targets[0];
         if (targets.length > 1) {
+            // 1.8.0: distance and cover from the caster, and the target marker on the picked row (Nix 2026-11-29).
             const r = await dialogUtils.selectTargetDialog(primed.name,
-                'Which target has disadvantage on its saves against ' + workflow.item.name + '?',
-                targets.map(t => t.document), {skipDeadAndUnconscious: false, displayDistance: false, userId: H.owner(workflow.actor)});
+                'Which target has disadvantage on its saves against ' + workflow.item.name + '?' + H.previewTag(),
+                targets.map(t => t.document), {skipDeadAndUnconscious: false, coverToken: workflow.token?.document,
+                    displayDistance: true, userId: H.owner(workflow.actor)});
             pick = H.picked(r)[0];
         }
         if (!pick?.actor) return;
@@ -593,10 +629,19 @@ const twinned = async () => {
             if (pts && (pts.system.uses?.spent ?? 0) > 0) await documentUtils.update(pts, {'system.uses.spent': Math.max(0, pts.system.uses.spent - 1)});
             ui.notifications.info('Twinned Spell: ' + why + ' Sorcery Point refunded.');
         };
+        const stored = primed.flags?.world?.twinnedSecond;
         await documentUtils.deleteDocument(primed);
         if (!caster) return refundOne('no token for the caster.');
         const activity = workflow.activity;
         const targets = Array.from(workflow.targets ?? []).filter(t => t.actor);
+        // 1.8.0: the second creature targeted before the cast (H.cast took it off so Midi would let the cast start).
+        const kept = stored ? fromUuidSync(stored)?.object : null;
+        if (kept?.actor && targets.length < 2 && !targets.some(t => t.document.uuid === stored)) {
+            workflow.targets.add(kept);
+            if (workflow.hitTargets && !activity?.attack) workflow.hitTargets.add(kept);
+            kept.setTarget(true, {releaseOthers: false});
+            targets.push(kept);
+        }
         if (targets.length < 2) {
             const range = activity?.range ?? {};
             const maxDistance = range.units === 'touch' ? 5 : (Number(range.value) > 0 ? Number(range.value) : Infinity);
@@ -608,17 +653,19 @@ const twinned = async () => {
                 .sort((a, b) => dist(a) - dist(b));
             if (!candidates.length) return refundOne('no second creature within range of ' + workflow.item.name + '.');
             const r = await dialogUtils.selectTargetDialog('Twinned Spell',
-                'Only one creature was targeted. Choose the second target for ' + workflow.item.name + '.',
+                'Only one creature was targeted. Choose the second target for ' + workflow.item.name + '.' + H.previewTag(),
                 candidates.map(t => t.document), {skipDeadAndUnconscious: false, coverToken: caster.document, displayDistance: true,
                     userId: H.owner(casterActor)});
             const twin = H.picked(r)[0];
             if (!twin) return refundOne('no second target chosen.');
             workflow.targets.add(twin);
             if (workflow.hitTargets && !activity?.attack) workflow.hitTargets.add(twin);
-            twin.setTarget(true, {releaseOthers: false, groupSelection: true});
+            twin.setTarget(true, {releaseOthers: false});
             targets.push(twin);
         }
-        await H.chat(casterActor, '<b>Twinned Spell:</b> ' + workflow.item.name + ' targets <b>'
+        // Twinned (2024) raises the spell's effective level by 1 without a higher slot; for these spells that level is the
+        // one extra creature, added above (the slot he picked is the one spent).
+        await H.chat(casterActor, '<b>Twinned Spell:</b> ' + workflow.item.name + ' (effective level +1) targets <b>'
             + targets.map(t => t.document.name).join('</b> and <b>') + '</b>.');
     };
     await H.makeEffect(me, {
@@ -631,7 +678,7 @@ const twinned = async () => {
     if (!spells.length) return H.refund(me, workflow, P, 'no castable spells can be twinned.');
     const spell = await H.pick(title, 'Twin which spell? (Only spells that target an additional creature when upcast. Target both creatures before picking.)', spells);
     if (!spell) return H.refund(me, workflow, P, 'no spell chosen.');
-    await H.cast(me, spell);
+    await H.cast(me, spell, () => true, {primedId: P, wf: workflow});
 };
 
 // ===========================================================================

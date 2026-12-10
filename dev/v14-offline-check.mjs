@@ -214,6 +214,15 @@ g.ChatMessage = {create: async d => { log.chat.push(d.content); return d; }, get
 g.ui = {notifications: {info: m => log.chat.push('[info] ' + m), warn: m => log.chat.push('[warn] ' + m), error: m => log.chat.push('[error] ' + m)}};
 g.Hooks = {on: () => 1, once: () => 1, off: () => {}, callAll: () => {}};
 g.fromUuidSync = u => null; g.fromUuid = async u => null;
+// 1.8.0: installers that read a macro file from the module (Bangiras's Shadowfell Shard): served from this checkout.
+foundry.utils.getRoute = p => '/' + String(p).replace(/^\/+/, '');
+g.fetch = async url => {
+    const rel = String(url).replace(/[?#].*$/, '').replace(/^\/?modules\/nix-module\//, '');
+    const file = new URL('../' + rel, import.meta.url);
+    if (!fs.existsSync(file)) return {ok: false, status: 404, text: async () => ''};
+    const body = fs.readFileSync(file, 'utf8');
+    return {ok: true, status: 200, text: async () => body};
+};
 g.MidiQOL = {};
 // World actors created by an installer (summon templates) join the mock world.
 g.Actor = {create: async d => { const a = makeActor(d); actors.set(a.id, a); return a; }};
@@ -234,7 +243,7 @@ try { new AsyncFn('canvas', code); } catch (e) { console.log('INSTALLER SYNTAX E
 // 1.7.9: macro texts already on the exports before this installer ran (the bare-roll check counts only what it wrote).
 const macrosBefore = new Set();
 for (const [, d] of docs()) for (const m of d.flags?.cat?.embeddedMacros ?? []) for (const x of m.macros ?? []) macrosBefore.add(x.macro);
-const staleBare = new Set();
+const staleBare = new Set(), stalePicker = new Set();
 const counts = [];
 let threw = 0;
 for (let r = 0; r < runs; r++) {
@@ -273,8 +282,21 @@ const API_0_1_9 = c => {
     if (/\.rawDamageDetail\b/.test(c.replace(/\.damages\s*\?\?\s*[\w.?]*\.rawDamageDetail/g, ''))) out.push('ditem.rawDamageDetail without "damages ??" first');
     return out;
 };
+// 1.8.0: selectTargetDialog's answer is {result, skip}; reading it with [0] (CPR1's [result, skip]) without looking at
+// .result picks nothing (Eldritch Blast with 2+ targets, 1.8.0). A helper that takes the whole answer is fine.
+function pickerReads(c) {
+    const out = [];
+    for (const m of c.matchAll(/([A-Za-z_$][\w$]*)\s*=\s*await\s+dialogUtils\.selectTargetDialog\s*\(/g)) {
+        const after = c.slice(m.index, m.index + 1500);
+        const zero = new RegExp('\\b' + m[1] + '\\s*(\\?\\.)?\\[0\\]').test(after);
+        const result = new RegExp('\\b' + m[1] + '\\s*\\??\\.\\s*result\\b').test(after);
+        if (zero && !result) out.push('selectTargetDialog answer "' + m[1] + '" read with [0] (CAT 0.1.9 returns {result, skip})');
+    }
+    if (/\[[^\]=]*\]\s*=\s*await\s+dialogUtils\.selectTargetDialog\b/.test(c)) out.push('selectTargetDialog answer destructured as [result, skip] (CAT 0.1.9 returns {result, skip})');
+    return out;
+}
 const BANNED = [/\btrigger\.(entity|actor|token|config|options|roll|data|saveId|skillId)/, /\bsocketUtils\./, /genericUtils\.(remove|update|setFlag|deleteEmbeddedDocuments)\b/,
-    /effectUtils\.createEffect\(/, /combatUtils\.inCombat/, /\bDialogApp\b/, /preventDeath/, /ACTIVE_EFFECT_MODES/, /rollUtils\.remoteRoll/, /activityUtils\.getActivityByIdentifier/,
+    /effectUtils\.createEffect\(/, /combatUtils\.inCombat/, /(?<!cat\.applications\.)\bDialogApp\b/, /preventDeath/, /ACTIVE_EFFECT_MODES/, /rollUtils\.remoteRoll/, /activityUtils\.getActivityByIdentifier/,
     /templateUtils\./, /\bchrisPremades\./, /effectUtils\.addDependent/, /dialogUtils\.selectDocumentsDialog/, /tokenUtils\.pushToken/, /workflowUtils\.replaceDamage/, /\bSummons\./];
 let bad = threw, total = 0;
 const seen = new Set();
@@ -296,6 +318,10 @@ for (const [where, d] of docs()) {
             const bare = stripComments(x.macro);
             for (const b of BANNED) if (b.test(bare)) { console.log('V13 HELPER', label, b); bad++; }
             for (const a of API_0_1_9(bare)) { console.log('CAT 0.1.9 API', label, a); bad++; }
+            for (const a of pickerReads(bare)) {
+                if (macrosBefore.has(x.macro)) { stalePicker.add(label + ': ' + a); continue; }
+                console.log('CAT 0.1.9 API', label, a); bad++;
+            }
             for (const r of bareRolls(bare)) {
                 if (macrosBefore.has(x.macro)) { staleBare.add(label + ': new Roll(' + r.formula + ')'); continue; }
                 console.log('BARE ROLL (use nixRoll)', label, 'new Roll(' + r.formula + ')'); bad++;
@@ -310,9 +336,11 @@ for (const [where, d] of docs()) {
     if (oldAct && !quiet) for (const [id, l] of Object.entries(oldAct)) if (l?.length) console.log('  (old CPR1 activity macros left)', where, id, l.map(m => m.name).join(', '));
 }
 for (const b of BANNED) if (b.test(stripComments(code))) console.log('V13 HELPER in installer body', b);
-for (const a of API_0_1_9(stripComments(code))) console.log('CAT 0.1.9 API in installer body:', a);
+for (const a of [...API_0_1_9(stripComments(code)), ...pickerReads(stripComments(code))]) console.log('CAT 0.1.9 API in installer body:', a);
 // 1.7.9: bare dice rolls in a v14 installer's own code (v13 installers keep theirs).
 if (/[\\/]v14[\\/]/.test(installer)) for (const r of bareRolls(stripComments(code))) { console.log('BARE ROLL in installer body (use nixRoll), line ' + r.line + ': new Roll(' + r.formula + ')'); bad++; }
+if (stalePicker.size) console.log('\n(info, not counted) old selectTargetDialog reads in macros already on the exports, not written by this installer (re-apply their own installer):\n'
+    + [...stalePicker].map(x => '   - ' + x).join('\n'));
 if (staleBare.size) console.log('\n(info, not counted) bare rolls in macros already on the exports, not written by this installer (re-apply their own installer):\n'
     + [...staleBare].map(x => '   - ' + x).join('\n'));
 console.log('\nmacros per run:', counts.join(' -> '), counts.every(c => c === counts[0]) ? '(stable)' : '(CHANGED: stacking?)');

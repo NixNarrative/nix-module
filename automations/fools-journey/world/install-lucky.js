@@ -4,6 +4,9 @@
 //   - Luck Points = proficiency bonus, regained on a long rest
 //   - "Luck Point: Advantage": Advantage on the next D20 Test
 //   - When attacked: asked whether to spend a point to give the attack Disadvantage
+//  1.8.0 (Nix 2026-12-10, Petra): removes D&D Beyond's 2014 reroll from the Lucky feat's own effects
+//  (flags.midi-qol.optional.lucky.*, Midi's extra "Lucky" button after every roll); an effect left with
+//  no changes is deleted. Other effects and other changes stay.
 // =====================================================================
 const SCRIPTS = {
  "LUCKY_ADV": "await (async () => {\n    const actor = workflow.actor;\n    const old = effectUtils.getEffectByIdentifier(actor, 'nixLuckyAdvantage');\n    if (old) await genericUtils.remove(old);\n    await effectUtils.createEffect(actor, {\n        name: 'Lucky: Advantage', img: workflow.item.img, origin: workflow.item.uuid,\n        description: 'Advantage on the next D20 Test (attack roll, ability check or saving throw).',\n        changes: [{key: 'flags.midi-qol.advantage.all', mode: CONST.ACTIVE_EFFECT_MODES.OVERRIDE, value: '1', priority: 20}],\n        flags: {dae: {specialDuration: ['1Attack', 'isSave', 'isCheck', 'isSkill']}}\n    }, {identifier: 'nixLuckyAdvantage'});\n})();",
@@ -75,11 +78,32 @@ async function setupLucky(item) {
 }
  
 // Every actor in the world (and every unlinked token on every scene) with the 2024 Lucky feat.
-const done = [];
+// 1.8.0: D&D Beyond's "Luck Point" effect (Midi optional bonus, reroll keep highest) next to this Lucky.
+const DDB_LUCKY = /^flags\.midi-qol\.optional\.lucky\./;
+async function dropDdbLucky(item) {
+    const removed = [];
+    for (const e of Array.from(item.effects ?? [])) {
+        const changes = e.changes ?? [];
+        const gone = changes.filter(c => DDB_LUCKY.test(c?.key ?? ''));
+        if (!gone.length) continue;
+        const kept = changes.filter(c => !DDB_LUCKY.test(c?.key ?? ''));
+        if (kept.length) await e.update({changes: foundry.utils.deepClone(kept)});
+        else await item.deleteEmbeddedDocuments('ActiveEffect', [e.id]);
+        removed.push('"' + e.name + '" (' + gone.length + ' change' + (gone.length > 1 ? 's' : '') + (kept.length ? ' removed' : ' removed, effect deleted') + ')');
+    }
+    return removed;
+}
+
+const done = [], ddb = [];
 const handle = async (actor, where) => {
-    for (const item of actor.items.filter(isLuckyFeat)) { await setupLucky(item); done.push(actor.name + where); }
+    for (const item of actor.items.filter(isLuckyFeat)) {
+        await setupLucky(item); done.push(actor.name + where);
+        const removed = await dropDdbLucky(item);
+        if (removed.length) ddb.push(actor.name + where + ': ' + removed.join(', '));
+    }
 };
 for (const a of game.actors) await handle(a, '');
 for (const s of game.scenes) for (const t of s.tokens) if (!t.actorLink && t.actor) await handle(t.actor, ' (token on ' + s.name + ')');
 await ChatMessage.create({whisper: [game.user.id], content: '<b>Lucky set up</b> (' + done.length + '): ' + (done.join(', ') || 'no Lucky feats found')
-    + '<br>Luck Points = proficiency bonus, regained on a long rest. Use <b>Luck Point: Advantage</b> before a roll for Advantage on the next D20 Test; when attacked, the owner is asked whether to spend a point for Disadvantage.'});
+    + '<br>Luck Points = proficiency bonus, regained on a long rest. Use <b>Luck Point: Advantage</b> before a roll for Advantage on the next D20 Test; when attacked, the owner is asked whether to spend a point for Disadvantage.'
+    + (ddb.length ? '<br><b>Removed D&amp;D Beyond\'s Lucky reroll (Midi optional bonus) from:</b><ul><li>' + ddb.join('</li><li>') + '</li></ul>' : '')});

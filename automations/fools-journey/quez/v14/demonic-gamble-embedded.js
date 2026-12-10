@@ -11,6 +11,7 @@
 //    critical hit  -> weapon and gamble dice doubled, plus Nd6 temp HP (not doubled)
 //    critical miss -> enemy takes nothing; he takes the Nd6 gamble damage
 //  The effect removes itself after that attack (or after 1 round).
+//  Only while in Demonic Rage (the rage started by Demons Rage; 1.8.0).
 //  Returning true cancels the Demonic Gamble activity itself (CAT refunds it).
 //
 //  v14 changes from the v13 copy: Chris's Premades 1's DialogApp is gone, so the
@@ -19,8 +20,8 @@
 // =====================================================================
 return await (async () => {
     const DAMAGE_TYPES = ['fire', 'acid', 'poison'];
-    const REQUIRE_RAGE = true;
-    const RAGE_NAMES = /^(rage|raging|demons? rage|demon'?s rage)/i;
+    const RAGE_ACTIVITY = 'utilityRageclass';
+    const RAGE_NAMES = /^(demonic rage|demons?'?s? rage|rage|raging)$/i;
     const EFFECT_IDENTIFIER = 'demonicGambleEffect';
  
     // ---- Animations (Sequencer + JB2A); {color} is swapped per damage type ----
@@ -41,8 +42,14 @@ return await (async () => {
  
     // ---- Gate checks ---------------------------------------------------
     if (getFx(me, EFFECT_IDENTIFIER)) { ui.notifications.warn(title + ': a gamble is already riding on your next attack.'); return true; }
-    const raging = getFx(me, 'rage') || me.appliedEffects.some(e => RAGE_NAMES.test(e.name.trim()));
-    if (REQUIRE_RAGE && !raging) { ui.notifications.warn(title + ': you can only gamble while raging.'); return true; }
+    // Only the rage started by Demons Rage (1.8.0): an effect that came from this item (by the item's id in its origins,
+    // which the demon form keeps), not his normal Rage and not Midi's "Transform: Demons Rage" marker.
+    const origins = e => [e.origin, ...Object.values(e.system?.origin ?? {}), e._stats?.duplicateSource].filter(s => typeof s === 'string');
+    const demonicRage = Array.from(me.appliedEffects).some(e => !e.disabled && e.active !== false && e.type !== 'enchantment'
+        && origins(e).some(s => s.split('.').some((p, i, a) => p === 'Item' && a[i + 1] === workflow.item.id))
+        && !e.flags?.['midi-qol']?.transformedActorUuids && !['nix-demonic-shape', EFFECT_IDENTIFIER].includes(e.flags?.cat?.identifier)
+        && (RAGE_NAMES.test(String(e.name).trim()) || origins(e).some(s => s.endsWith('.Activity.' + RAGE_ACTIVITY))));
+    if (!demonicRage) { ui.notifications.warn(title + ': only while in Demonic Rage.'); return true; }
     if (!game.user.targets.size) { ui.notifications.warn(title + ': target the creature you are attacking first.'); return true; }
     const pb = me.system.attributes.prof ?? 0;
     const hdLeft = me.items.filter(i => i.type === 'class').reduce((s, c) => s + (c.system.levels - c.system.hd.spent), 0);

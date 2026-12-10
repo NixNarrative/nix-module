@@ -17,8 +17,8 @@
 //      (Daylight, Dawn) or on the caster (Sunbeam's mote).
 //  Real sunlight (an outdoor scene by day): a Region the GM draws and names "Sunlight" or "Daylight" (any shape;
 //  cover the whole map for a sunny scene). Same rules as a spell's sunlight.
-//  A creature with a feature named "Sunlight Sensitivity" (or Vampire Weakness, 1.7.7: always every ability check;
-//  its 20 radiant damage at the start of its turn is vampire-weakness.mjs):
+//  A creature with a feature named "Sunlight Sensitivity" (or Vampire Weakness, 1.7.7, or Sunlight Hypersensitivity,
+//  1.8.0: always every ability check; their radiant damage at the start of its turn is vampire-weakness.mjs):
 //    - attack rolls: disadvantage while it is in sunlight, or, when the feature text says so, while its target is
 //      (Midi's attack tracker in midi-qol.preAttackRollConfig, awaited by Midi v13 branch and 14.7.0 AttackActivity,
 //      read back into config.disadvantage after the hook);
@@ -45,7 +45,7 @@ export function sunlightSpell(item) {
     const k = KNOWN[keyOf(item.name)];
     if (k) return {...k, name: item.name};
     const t = textOf(item);
-    if (!/\bsunlight\b/i.test(t.replace(/sunlight sensitivity/gi, ''))) return null;
+    if (!/\bsunlight\b/i.test(t.replace(/sunlight (?:hyper[- ]?)?sensitivity/gi, ''))) return null;
     const units = item.system?.duration?.units;
     const instant = !units || units === 'inst';
     const r = Number(t.match(/(\d+)[- ]f(?:oo|ee)?t[- ](?:radius|emanation|sphere|cylinder)/i)?.[1]) || 30;
@@ -54,13 +54,28 @@ export function sunlightSpell(item) {
 // What the creature's Sunlight Sensitivity text covers. Vampire Weakness (Monster Manual 2024, 1.7.7) counts too:
 // "While in sunlight, it has Disadvantage on attack rolls and ability checks" (every check, whatever its text says).
 export const isVampireWeakness = i => !!i?.flags?.[MODULE_ID]?.vampireWeakness || /^vampire weakness/i.test(String(i?.name ?? '').trim());
+// 1.8.0 (Nix 2026-12-01): so does Sunlight Hypersensitivity (Vampire Nightbringer, 2014 vampires, Bodak): the same
+// two disadvantages, every check; its name doesn't contain "Sunlight Sensitivity", so nothing saw it before.
+export const isHypersensitivity = i => /sunlight hyper[- ]?sensitivity/i.test(String(i?.name ?? ''));
 export function sensitivityOf(actor) {
     const list = Array.from(actor?.items ?? []);
-    const ss = list.find(i => /sunlight sensitivity/i.test(i.name ?? '')), vw = list.find(isVampireWeakness);
-    const item = ss ?? vw;
+    const ss = list.find(i => /sunlight sensitivity/i.test(i.name ?? '')), vw = list.find(isVampireWeakness), hs = list.find(isHypersensitivity);
+    const item = ss ?? vw ?? hs;
     if (!item) return null;
     const t = ss ? textOf(ss) : '';
-    return {item, vampire: !!vw, targetToo: /target[^.]*\bsunlight|\bsunlight[^.]*\btarget/i.test(t), allChecks: !!vw || /ability checks/i.test(t)};
+    return {item, vampire: !!vw, hyper: !!hs, targetToo: /target[^.]*\bsunlight|\bsunlight[^.]*\btarget/i.test(t), allChecks: !!vw || !!hs || /ability checks/i.test(t)};
+}
+// The radiant damage a Sunlight Hypersensitivity item deals at the start of a turn in sunlight (Nightbringer 10, 2014
+// vampires 20, Bodak 5): its damage activity's flat radiant number, else the number in its text. Null = not stated.
+export function hypersensitivityDamage(item) {
+    const acts = item?.system?.activities;
+    for (const a of (typeof acts?.values === 'function' ? Array.from(acts.values()) : Object.values(acts ?? {}))) for (const p of a?.damage?.parts ?? []) {
+        if (!Array.from(p?.types ?? []).includes('radiant') || (Number(p.number) > 0 && !p.custom?.enabled)) continue;
+        const n = Number(String((p.custom?.enabled ? p.custom.formula : p.bonus) ?? '').trim());
+        if (n > 0) return n;
+    }
+    const n = Number(textOf(item).match(/(\d+)\s*\(?(?:type=)?radiant\b/i)?.[1]);
+    return n > 0 ? n : null;
 }
 // A Region drawn by the GM for real sunlight (an outdoor scene by day): its name says Sunlight or Daylight.
 export const isSunlightRegionName = name => /\b(sun ?light|day ?light)\b/i.test(String(name ?? ''));
@@ -85,13 +100,72 @@ export function checkEffect(sens, source) {
 
 // ---------------------------------------------------------------- where the sunlight is (canvas)
 export const ftPerPx = () => (canvas?.dimensions?.distance ?? 5) / (canvas?.dimensions?.size ?? 100);
-export const centerOf = tok => tok?.center ?? (tok?.document ? {x: tok.document.x + (tok.document.width * canvas.grid.size) / 2, y: tok.document.y + (tok.document.height * canvas.grid.size) / 2} : null);
+// 1.8.0 (Nix 2026-11-30): from the token's document, where it is (or is going), not the placeable's on-screen
+// position: Token#center follows the movement animation, so a creature walking into a lasting Daylight was checked
+// 300 ms into its walk (still outside) and nothing checked again when it arrived (and leaving kept the effect).
+// Same as Petra's walls (court/petra-spells.mjs) and the Juggernaut aura (CAT getDistance on documents).
+export const centerOf = tok => {
+    const d = tok?.document ?? (tok?.documentName === 'Token' ? tok : null);
+    if (d && Number.isFinite(Number(d.x)) && Number.isFinite(Number(d.y))) {
+        const g = canvas?.dimensions?.size ?? canvas?.grid?.size ?? 100;
+        return {x: Number(d.x) + (Number(d.width) || 1) * g / 2, y: Number(d.y) + (Number(d.height) || 1) * g / 2};
+    }
+    return tok?.center ?? null;
+};
 function originItem(doc) {
     const o = doc?.flags?.dnd5e?.origin ?? doc?.flags?.['midi-qol']?.originUuid ?? doc?.flags?.cat?.originUuid ?? doc?.flags?.['chris-premades']?.originUuid;
     if (!o) return null;
     try { const d = fromUuidSync(o, {strict: false}); return d?.documentName === 'Item' ? d : (d?.item ?? d?.parent ?? null); } catch { return null; }
 }
-export const regionTest = r => point => { try { return r.object?.testPoint?.({...point, elevation: 0}) ?? r.testPoint?.({...point, elevation: 0}) ?? false; } catch { return false; } };
+// 1.8.0 (Nix 2026-12-01: still not lit after walking in): a Region's area from its own shape data (px), the way
+// Petra's walls read v14 Regions (court/petra-spells.mjs regionShape), instead of Foundry's testPoint (signature and
+// elevation handling not confirmed on v14). Holes subtract. testPoint only as a fallback for shapes not known here.
+export function inShape(sh, p) {
+    if (!sh || !p) return false;
+    const t = sh.type;
+    if (t === 'circle' || t === 'emanation' || t === 'ring' || t === 'sphere' || t === 'cylinder') {
+        const cx = Number(sh.base?.x ?? sh.x), cy = Number(sh.base?.y ?? sh.y), r = Number(sh.radius) || 0;
+        const d = Math.hypot(p.x - cx, p.y - cy);
+        return d <= r + 1e-6 && !(t === 'ring' && Number(sh.innerWidth) > 0 && d < r - Number(sh.innerWidth));
+    }
+    if (t === 'ellipse') {
+        const rx = Number(sh.radiusX) || 0, ry = Number(sh.radiusY) || 0;
+        if (!rx || !ry) return false;
+        const th = -Number(sh.rotation ?? 0) * Math.PI / 180, dx = p.x - Number(sh.x), dy = p.y - Number(sh.y);
+        const x = dx * Math.cos(th) - dy * Math.sin(th), y = dx * Math.sin(th) + dy * Math.cos(th);
+        return (x * x) / (rx * rx) + (y * y) / (ry * ry) <= 1 + 1e-9;
+    }
+    if (t === 'rectangle') {
+        const w = Number(sh.width) || 0, h = Number(sh.height) || 0, th = -Number(sh.rotation ?? 0) * Math.PI / 180;
+        const cx = Number(sh.x) + w / 2, cy = Number(sh.y) + h / 2, dx = p.x - cx, dy = p.y - cy;
+        const x = dx * Math.cos(th) - dy * Math.sin(th), y = dx * Math.sin(th) + dy * Math.cos(th);
+        return Math.abs(x) <= w / 2 + 1e-6 && Math.abs(y) <= h / 2 + 1e-6;
+    }
+    if (t === 'polygon' && Array.isArray(sh.points) && sh.points.length >= 6) {
+        const pts = sh.points.map(Number);
+        let inside = false;
+        for (let i = 0, j = pts.length - 2; i < pts.length; j = i, i += 2) {
+            const xi = pts[i], yi = pts[i + 1], xj = pts[j], yj = pts[j + 1];
+            if ((yi > p.y) !== (yj > p.y) && p.x < (xj - xi) * (p.y - yi) / ((yj - yi) || 1e-12) + xi) inside = !inside;
+        }
+        return inside;
+    }
+    return null;   // unknown shape
+}
+export function regionContains(r, point) {
+    const shapes = Array.from(r?.shapes ?? []).map(sh => sh?.toObject?.() ?? sh);
+    let known = shapes.length > 0, inSome = false, inHole = false;
+    for (const sh of shapes) {
+        const hit = inShape(sh, point);
+        if (hit === null) { known = false; continue; }
+        if (hit && sh.hole) inHole = true;
+        else if (hit) inSome = true;
+    }
+    if (known) return inSome && !inHole;
+    if (inSome && !inHole) return true;
+    try { return !!(r.object?.testPoint?.({...point, elevation: 0}) ?? r.testPoint?.({...point, elevation: 0})); } catch { return false; }
+}
+export const regionTest = r => point => regionContains(r, point);
 function regionBox(r) { const b = r.object?.bounds ?? r.bounds; return b ? {x: b.x + b.width / 2, y: b.y + b.height / 2, radiusFt: Math.max(b.width, b.height) / 2 * ftPerPx()} : null; }
 export function sunlightSources(scene = canvas?.scene) {
     if (!scene) return [];
@@ -158,7 +232,7 @@ async function onRollFinished(workflow) {
         if (old.length) await workflow.actor.deleteEmbeddedDocuments('ActiveEffect', old);
         const [eff] = await workflow.actor.createEmbeddedDocuments('ActiveEffect', [fx({name: item.name + ': sunlight', img: item.img, origin: item.uuid, transfer: false, disabled: false,
             duration: {seconds}, description: '<p>' + item.name + ': sunlight, ' + sp.radius + '-ft radius ' + (sp.anchor === 'caster' ? 'around ' + workflow.actor.name : 'where it was cast')
-                + '. Creatures with Sunlight Sensitivity in it have disadvantage (Nix Fix). Delete this effect when the light ends early.</p>',
+                + '. Creatures with Sunlight Sensitivity, Sunlight Hypersensitivity or Vampire Weakness in it have disadvantage (Nix Fix). Delete this effect when the light ends early.</p>',
             flags: {[MODULE_ID]: {[FLAG]: {...tag, anchor: sp.anchor, sceneId: canvas?.scene?.id ?? null, x: c?.x ?? null, y: c?.y ?? null}}}})]);
         const conc = item.system?.properties?.has?.('concentration') && (workflow.actor.concentration?.effects ?? new Set());
         const ce = conc ? Array.from(conc).find(e => e.flags?.dnd5e?.item?.id === item.id || e.origin === item.uuid) ?? Array.from(conc).at(-1) : null;
@@ -180,8 +254,8 @@ async function onPreAttackConfig(workflow) {
         let why = tokenInSunlight(me, sources) ? 'in sunlight' : null;
         if (!why && sens.targetToo && Array.from(workflow.targets ?? []).some(t => tokenInSunlight(t, sources))) why = 'target in sunlight';
         if (!why) return;
-        tracker.disadvantage.add('nixSunlightSensitivity', 'Sunlight Sensitivity (' + why + ')');
-        workflow.advReminderAttackAdvAttribution?.add?.('DIS:Sunlight Sensitivity');
+        tracker.disadvantage.add('nixSunlightSensitivity', (sens.item.name || 'Sunlight Sensitivity') + ' (' + why + ')');
+        workflow.advReminderAttackAdvAttribution?.add?.('DIS:' + (sens.item.name || 'Sunlight Sensitivity'));
     } catch (err) { console.error(TITLE + ' | Sunlight Sensitivity attack', err); }
 }
 
@@ -208,7 +282,12 @@ async function sync() {
         else if (have.length > 1) await a.deleteEmbeddedDocuments('ActiveEffect', have.slice(1).map(e => e.id));
     }
 }
-const moved = (doc, changed) => { if (['x', 'y', 'elevation', 'width', 'height'].some(k => k in (changed ?? {}))) refresh(300); };
+// 1.8.0: a second look once a long move has surely finished (refresh is debounced, so one sync per settle).
+const moved = (doc, changed) => {
+    if (!['x', 'y', 'elevation', 'width', 'height'].some(k => k in (changed ?? {}))) return;
+    refresh(300);
+    setTimeout(() => refresh(0), 1500);
+};
 const touched = (doc, changed) => { if (doc?.flags?.[MODULE_ID]?.[FLAG] || sunlightSpell(originItem(doc)) || (doc?.documentName === 'Region' && (isSunlightRegionName(doc.name) || 'name' in (changed ?? {})))) refresh(300); };
 const effectTouched = e => { if (e?.flags?.[MODULE_ID]?.[FLAG]) refresh(300); };
 

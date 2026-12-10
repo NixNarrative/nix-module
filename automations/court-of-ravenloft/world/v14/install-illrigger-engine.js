@@ -74,6 +74,41 @@ for (const actor of actors) {
     const place = actByIdent(bi, 'placeSeal') ?? acts.find(a => /seal/i.test(a.name ?? '') && !/(burn|move)/i.test(a.name ?? '') && a.type === 'utility');
     const move = actByIdent(bi, 'move') ?? acts.find(a => /move/i.test(a.name ?? ''));
     const burns = acts.filter(a => a.type === 'damage' && /burn/i.test(a.name ?? ''));
+    // ---- 2b. D&D Beyond's Baleful Interdict (1.8.0, Nix 2026-11-30). The lieutenants keep D&D Beyond's version
+    // (the commanders got Chris's Premades 1's on v13): its Burning Seals damage is "@scale.illrigger.baleful-interdict",
+    // the NUMBER OF SEALS scale (3..7), so the sheet rolled a flat 6 at level 13; and its "Seals" activity is an
+    // Action, so placing a seal offered only the Action boons. Now: Burning Seals = the seal dice for his level
+    // (1d6, 2d6 at 5, 3d6 at 11, 4d6 at 20, or a seal-damage scale if the class has one), kept in step on re-run;
+    // "Seals" = Bonus Action (Nix: RAW). The Nix Fix burn dialog already used the right dice.
+    {
+        const icls = actor.items.find(i => i.type === 'class' && /illrigger/i.test(i.name));
+        const lvl = Number(icls?.system.levels ?? actor.flags?.[MOD]?.illrigger?.level) || 1;
+        const sc = actor.system.scale?.[icls?.system.identifier || 'illrigger'] ?? {};
+        const ds = sc['baleful-interdict-damage'] ?? sc.burnseal;
+        const n = Number(ds?.number) || (lvl >= 20 ? 4 : lvl >= 11 ? 3 : lvl >= 5 ? 2 : 1);
+        const faces = Number(ds?.faces) || 6;
+        const SEAL_COUNT = /@scale\.[a-z0-9_-]+\.baleful-interdict(?![\w-])/i;
+        const fixedBurns = [];
+        for (const b of burns) {
+            const ours = !!b.flags?.[MOD]?.sealDice;
+            const parts = (b.damage?.parts ?? []).map(pt => (typeof pt.toObject === 'function' ? pt.toObject() : foundry.utils.deepClone(pt)));
+            let changed = false;
+            for (const pt of parts) {
+                const ddb = pt.custom?.enabled && SEAL_COUNT.test(String(pt.custom.formula ?? ''));
+                if (!ddb && !(ours && !pt.custom?.enabled && (pt.number !== n || pt.denomination !== faces))) continue;
+                Object.assign(pt, {number: n, denomination: faces, bonus: '', custom: {enabled: false, formula: ''}, scaling: {mode: '', number: null, formula: ''}});
+                changed = true;
+            }
+            if (!changed) continue;
+            await bi.update({['system.activities.' + b.id + '.damage.parts']: parts, ['system.activities.' + b.id + '.flags.' + MOD + '.sealDice']: true});
+            fixedBurns.push(b.name || b.id);
+        }
+        if (fixedBurns.length) notes.push('Burning Seals damage set to ' + n + 'd' + faces + ' per seal (D&D Beyond pointed it at the seal count): ' + fixedBurns.join(', ') + '.');
+        if (place && place.activation?.type === 'action' && !/^place seal/i.test(place.name ?? '')) {
+            await bi.update({['system.activities.' + place.id + '.activation.type']: 'bonus', ['system.activities.' + place.id + '.activation.value']: 1});
+            notes.push((place.name || 'Seals') + ': now a Bonus Action (was an Action), so placing a seal offers every boon.');
+        }
+    }
     if (place) {
         // The engine places the seal itself; an activity effect would place a second one.
         await refActivity(bi, place, 'balefulInterdictPlaceSeal', place.effects?.length ? {['system.activities.' + place.id + '.effects']: []} : {});
@@ -180,8 +215,13 @@ for (const actor of actors) {
         for (const e of im.effects) if (!e.transfer) await e.update({'flags.cat.identifier': 'infernalMajestyEffect'});
         wired.push('Infernal Majesty' + (death ? ' (death burst at 0 HP)' : ''));
     }
-    // Styx's Apathy: the effect it applies takes reactions away for a round.
-    for (const it of actor.items) for (const e of it.effects) if (/styx'?s apathy/i.test(e.name) && !e.transfer) { await refEffect(e, 'interdictBoonStyxsApathyEffect'); wired.push('Styx\'s Apathy effect'); }
+    // Styx's Apathy: the effect it applies takes reactions away until the end of the target's next turn.
+    // 1.8.0: with dnd5e's "no reactions" icon, which Midi, CAT and Gambit's opportunity attacks read as "can't react".
+    for (const it of actor.items) for (const e of it.effects) if (/styx'?s apathy/i.test(e.name) && !e.transfer) {
+        await refEffect(e, 'interdictBoonStyxsApathyEffect');
+        if (e.img !== 'systems/dnd5e/icons/svg/statuses/no-reactions.svg') await e.update({img: 'systems/dnd5e/icons/svg/statuses/no-reactions.svg'});
+        wired.push('Styx\'s Apathy effect');
+    }
     // Boons with an activity (D&D Beyond bundles repeat several boons in each item: use the activity named for the boon).
     const boonActs = [
         ['interdictBoonDissOnslaught', /dis'?s onslaught/i], ['interdictBoonVengefulShot', /vengeful shot/i],
@@ -197,6 +237,20 @@ for (const actor of actors) {
         await refActivity(host, act, id);
         if (re.test(host.name)) await host.update({['flags.' + MOD + '.identifier']: ident(host) ?? id});
         wired.push(host.name + (act.name && act.name !== host.name ? ' > ' + act.name : ''));
+    }
+    // 1.8.0: Acheron's Chain (Pull / Grapple save activities, no automation on v14). Both activities get the macro
+    // (after a failed save it asks pull 10 ft or grapple); the Grapple activity's own effect (Grappled only through
+    // Chris's Premades 1's conditions flag) is unlinked, Nix Fix applies a real Grappled effect.
+    for (const ach of findAll(actor, 'interdictBoonAcheronsChain', /acheron'?s chain/i)) {
+        const saves = ach.system.activities.filter(a => a.type === 'save');
+        if (!saves.length) continue;
+        for (const a of saves) {
+            const extra = {};
+            if (/grapple/i.test(a.name ?? '') && (a.effects?.length ?? 0)) extra['system.activities.' + a.id + '.effects'] = [];
+            await refActivity(ach, a, 'interdictBoonAcheronsChain', extra);
+        }
+        await ach.update({['flags.' + MOD + '.identifier']: ident(ach) ?? 'interdictBoonAcheronsChain'});
+        wired.push(ach.name + ' (failed save: pull 10 ft or grapple)');
     }
     // Item-level (actor / target / scene passes)
     for (const [id, re] of [['interdictBoonImpalingShot', /impaling shot/i], ['youDieOnMyCommand', /you die on my command/i],

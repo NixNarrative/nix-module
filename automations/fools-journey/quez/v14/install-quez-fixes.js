@@ -6,12 +6,14 @@
 //  CAT embedded macros for:
 //   - Vitality of the Tree with Demons Rage (Chris's Premades 2 does it for his
 //     plain Rage; ours only runs when Demons Rage starts a rage)
+//   - Demons Rage: Demonic Shape works like Chris's Premades 2's Wild Shape (window, gear, rage carried, revert),
+//     Rage damage while its rage runs, Demonic Gamble kept in step (1.8.0)
 //   - Great Weapon Master (2024): Heavy Weapon Mastery + Hew
 //   - Sentinel (2024): Guardian reaction + Halt (nearbyRollFinished, enemies within 5 ft)
 //   - Chieftain's Fury: Earth Shatter (rage / exhaustion / Small auto-fail / prone) + Fire Strike animation
 //   - Javelin of Lightning: Lightning Bolt (attack + line save) with animation
 //   - Tina's Gravity Gloves: Bond Weapons + Recall Weapons
-//  Demonic Gamble, Blood Price and Blood Restoration are separate Nix Fix entries.
+//  Demonic Gamble, Blood Price and Blood Restoration are separate Nix Fix entries (the first two are also refreshed here).
 //  Removes the inert v13 copies (flags.chris-premades) of these macros.
 // =====================================================================
  
@@ -77,7 +79,7 @@ const entryAnim = (name, event, pass, priority, fn) => ({name, event, pass, macr
 const vitalityMark = async () => {
     if (!/demons? rage/i.test(workflow.item?.name ?? '')) return;
     const isRage = e => !e.disabled && (e.flags?.cat?.identifier === 'rage' || e.flags?.['chris-premades']?.info?.identifier === 'rage'
-        || /^(rage|raging|demons? rage|demon'?s rage)/i.test(e.name.trim()));
+        || /^(rage|raging|demonic rage|demons? rage|demon'?s rage)/i.test(e.name.trim()));
     workflow.nixRageBefore = workflow.actor.effects.filter(isRage).map(e => e.id);
 };
 // roll / actorRollFinished / 400: a new rage from Demons Rage -> Vitality Surge + Life-Giving Force.
@@ -86,7 +88,7 @@ const vitalityAuto = async () => {
     const me = workflow.actor;
     if (!/demons? rage/i.test(workflow.item?.name ?? '') || !Array.isArray(workflow.nixRageBefore)) return;
     const isRage = e => !e.disabled && (e.flags?.cat?.identifier === 'rage' || e.flags?.['chris-premades']?.info?.identifier === 'rage'
-        || /^(rage|raging|demons? rage|demon'?s rage)/i.test(e.name.trim()));
+        || /^(rage|raging|demonic rage|demons? rage|demon'?s rage)/i.test(e.name.trim()));
     let rage = me.effects.find(e => isRage(e) && !workflow.nixRageBefore.includes(e.id));
     if (!rage) { await genericUtils.sleep(600); rage = me.effects.find(e => isRage(e) && !workflow.nixRageBefore.includes(e.id)); }
     if (!rage) return;
@@ -121,7 +123,7 @@ const lifeGiving = async () => {
     const pick = await dialogUtils.selectTargetDialog('Life-Giving Force',
         'Choose a creature within 10 ft to gain ' + dice + 'd6 temporary hit points (or Cancel).', near.map(t => t.document),
         {skipDeadAndUnconscious: false, coverToken: mine, displayDistance: true, userId});
-    const tdoc = pick?.[0]?.document ?? pick?.[0];
+    const tdoc = pick?.result !== undefined ? pick.result : (pick?.[0]?.document ?? pick?.[0]);   // CAT 0.1.9: {result, skip}
     const target = tdoc?.object;
     if (!target?.actor) return;
     const roll = await nixRoll(dice + 'd6', {actor: me, label: 'Life-Giving Force: ' + dice + 'd6'});
@@ -149,6 +151,309 @@ const lifeFade = async () => {
     }
 };
  
+// ---- Demons Rage: Demonic Shape + Rage damage (1.8.0) ------------------------------------
+// Modelled on Chris's Premades 2.1.11's wildShape.mjs / rage.mjs (CAT 0.1.11, Midi 14.7.1, dnd5e 6.1.1).
+// Shared helpers, pasted into each of the macros below as D.
+const nixDemons14 = function () {
+    const FORM = 'nix-demonic-shape', REVERT = 'nix-demonic-shape-revert', FLAG = 'nix-module';
+    const RAGE_ACTIVITY = 'utilityRageclass';
+    const RAGE_NAMES = /^(demonic rage|demons?'?s? rage|rage|raging)$/i;
+    const on = e => !e.disabled && !e.isSuppressed && e.active !== false;
+    const origins = e => [e.origin, ...Object.values(e.system?.origin ?? {}), e._stats?.duplicateSource].filter(s => typeof s === 'string');
+    // Which item an effect came from, by the item's id in its origins (a transformed actor keeps its items' ids).
+    const fromItem = (e, itemId) => origins(e).some(s => s.split('.').some((p, i, a) => p === 'Item' && a[i + 1] === itemId));
+    // Midi's own "Transform: Demons Rage" marker and Nix Fix's helper effects are not rage effects.
+    const ours = (e, itemId) => fromItem(e, itemId) && e.type !== 'enchantment' && !e.flags?.['midi-qol']?.transformedActorUuids
+        && ![FORM, 'demonicGambleEffect'].includes(e.flags?.cat?.identifier);
+    const isRage = (e, itemId) => on(e) && ours(e, itemId)
+        && (RAGE_NAMES.test(String(e.name).trim()) || origins(e).some(s => s.endsWith('.Activity.' + RAGE_ACTIVITY)));
+    const itemOf = e => origins(e).map(s => s.split('.')).map(p => p[p.indexOf('Item') + 1 || p.length]).find(Boolean) ?? null;
+    const list = effects => Array.from(effects ?? []);
+    const demonRage = (effects, itemId) => list(effects).find(e => isRage(e, itemId)) ?? null;
+    // Chris's Premades 2's own Rage: its effect carries the "raging" roll macro.
+    const cprRage = effects => list(effects).some(e => on(e) && (e.flags?.cat?.macros?.roll ?? []).some(m => m?.source === 'chris-premades' && m.identifier === 'raging'));
+    const same = (a, b) => a.id === b.id || String(a.name).trim() === String(b.name).trim();
+    // Demons Rage effects running on him that the new form doesn't have yet.
+    const toCarry = (from, onto, itemId) => {
+        const there = list(onto).filter(e => ours(e, itemId));
+        return list(from).filter(e => on(e) && ours(e, itemId) && !there.some(t => same(t, e)));
+    };
+    // Back to his own body: what ended on the form ends on him, what started on the form joins him.
+    // carried = ids of his effects that were running when he changed, so anything else on him is left alone.
+    const syncBack = (original, form, itemId, carried) => {
+        const his = list(original).filter(e => ours(e, itemId)), its = list(form).filter(e => ours(e, itemId));
+        return {remove: his.filter(e => (carried ?? []).includes(e.id) && !its.some(t => same(t, e))),
+            add: its.filter(e => on(e) && !his.some(t => same(t, e)))};
+    };
+    const wildShape = (actor, activity) => {
+        const target = list(activity.consumption?.targets).find(t => t.type === 'itemUses' && t.target);
+        const items = actor.items;
+        const item = (target ? items.get(target.target) : null) ?? items.find(i => i.type === 'feat' && i.system.identifier === 'wild-shape')
+            ?? items.find(i => i.type === 'feat' && /^wild shape$/i.test(i.name)) ?? null;
+        const cost = Number(target?.value) || 1;
+        const uses = item?.system.uses ?? {};
+        const left = Number(uses.value ?? (Number(uses.max) - (uses.spent ?? 0))) || 0;
+        return {item, cost, left, ok: !!item && left >= cost};
+    };
+    const tags = (a, loc, cfg) => {
+        const at = a.system.attributes;
+        return [{label: loc('DND5E.CRLabel', {cr: dnd5e.utils.formatCR(a.system.details.cr || 0, {narrow: false})}), id: 'cr'},
+            {label: loc('DND5E.AC') + ' ' + at.ac.value, id: 'ac'},
+            ...Object.entries(cfg.movementTypes).filter(([k, t]) => !t.hidden && Number(at.movement.speeds?.[k])).map(([k, t]) => ({label: t.label + ' ' + at.movement.speeds[k], id: k})),
+            ...Object.entries(cfg.senses).filter(([k]) => Number(at.senses.ranges?.[k])).map(([k, s]) => ({label: loc(s.label) + ' ' + at.senses.ranges[k], id: k}))];
+    };
+    const formRows = (forms, previous, tagsOf) => {
+        const rows = forms.map(f => ({label: f.actor.name, name: f.id, options: {image: f.actor.img, isChecked: f.id === previous, tags: tagsOf(f.actor)}}));
+        if (rows.length && !rows.some(r => r.options.isChecked)) rows[0].options.isChecked = true;
+        return rows;
+    };
+    // His own choice for Demonic Shape; until he makes one, what he last wore in Wild Shape.
+    const worn = item => !!(item.flags?.[FLAG]?.demonicShape?.wear ?? item.flags?.['chris-premades']?.wildShape?.wear);
+    const gear = actor => list(actor.items).filter(i => i.system.equipped && i.type !== 'container').sort((a, b) => b.name.localeCompare(a.name));
+    const gearPlan = (actor, choices) => {
+        const keep = [], updates = [];
+        for (const [id, value] of Object.entries(choices ?? {})) {
+            const item = actor.items.get(id);
+            if (!item) continue;
+            if (value) keep.push(item);
+            if (item.flags?.[FLAG]?.demonicShape?.wear !== !!value) updates.push({_id: id, ['flags.' + FLAG + '.demonicShape.wear']: !!value});
+        }
+        return {keep, updates};
+    };
+    // His Barbarian rage-damage scale value (from his own body when the form carries no class).
+    const scale = actor => {
+        const read = a => { const v = a?.system?.scale?.barbarian?.['rage-damage'] ?? a?.classes?.barbarian?.scaleValues?.['rage-damage']; return Number(v?.value ?? v) || 0; };
+        return read(actor) || read(globalThis.game?.actors?.get(actor?.flags?.dnd5e?.originalActor));
+    };
+    // +rage damage on a hit with a Strength weapon / Unarmed Strike attack while Demons Rage's rage runs; 0 otherwise.
+    const rageBonus = ({actor, itemId, ability, weaponAttack, hits}) => {
+        if (!hits || !weaponAttack || ability !== 'str') return 0;
+        const effects = actor.appliedEffects ?? actor.effects;
+        if (!demonRage(effects, itemId) || cprRage(effects)) return 0;
+        return scale(actor);
+    };
+    return {FORM, REVERT, FLAG, on, ours, fromItem, itemOf, isRage, demonRage, cprRage, toCarry, syncBack, wildShape, tags, formRows, worn, gear, gearPlan, scale, rageBonus};
+};
+// The rage effect's changes: repeats dropped, his own kept, Bludgeoning / Piercing / Slashing resistance and
+// Strength check / save advantage added where missing (the same keys as Chris's Premades 2's Rage).
+const demonicRageChanges = changes => {
+    const key = c => c.key + '|' + c.value;
+    const out = changes.filter((c, i) => changes.findIndex(x => key(x) === key(c)) === i);
+    const want = [...['bludgeoning', 'piercing', 'slashing'].map(value => ({key: 'system.traits.dr.value', type: 'add', value, phase: 'initial', priority: null})),
+        ...['check', 'save'].map(k => ({key: 'system.abilities.str.' + k + '.roll.mode', type: 'add', value: 1, phase: 'initial', priority: null}))];
+    for (const w of want) if (!out.some(c => key(c) === key(w))) out.push(w);
+    // Chris's Premades 2's Branches of the Tree / Travel along the Tree check this flag. Its Rage damage does not read it.
+    if (!out.some(c => c.key === 'flags.chris-premades.raging')) out.push({key: 'flags.chris-premades.raging', type: 'override', value: 1, phase: 'initial', priority: null});
+    return out;
+};
+// The demon forms' Rend: a Strength attack (Strength + Proficiency to hit, Strength to damage) instead of the importer's
+// leftover "@srd5e.userchar..." formulas with no ability, which dnd5e can't read. The dice stay.
+const rendUpdate = activity => {
+    const parts = (activity.damage?.parts ?? []).map(p => ['', '@abilities.wis.mod'].includes(String(p.bonus ?? '').trim()) || /@srd5e\b/.test(p.bonus) ? {...p, bonus: '@mod'} : p);
+    return {'attack.ability': 'str', 'attack.flat': false, 'attack.bonus': '', 'attack.type.classification': activity.attack?.type?.classification || 'weapon',
+        'damage.parts': parts};
+};
+const withDemons = fn => 'return await (async () => {\n    const D = (' + nixDemons14.toString() + ')();\n    return await (' + fn.toString() + ')();\n})();';
+// The red Rage aura (Chris's Premades 2's rageDefault animation) on a Demons Rage rage. GM's client only: every caller
+// is a CAT effect / created or effect / deleted macro, which CAT runs on one GM. Its persistent parts (Sequencer name
+// "Rage") are tied to the rage effect and end with it; moving them to another effect (demon form, revert) re-ties them.
+const nixRageAura14 = function (D, animationUtils, actorUtils) {
+    const ready = () => !!(game.modules.get('sequencer')?.active && game.modules.get('jb2a_patreon')?.active && globalThis.Sequencer?.EffectManager);
+    const showing = token => Array.from(Sequencer.EffectManager.getEffects({name: 'Rage', object: token}) ?? []).filter(x => x.data?.persist);
+    const ties = x => Array.from(x.data?.tiedDocuments ?? []);
+    const find = uuid => { try { return fromUuidSync(uuid, {strict: false}); } catch { return null; } };
+    const safe = fn => async (...args) => { try { if (ready()) return await fn(...args); } catch (err) { console.warn('Nix Fix | Demons Rage aura', err); } };
+    const tokenOf = effect => effect?.parent?.documentName === 'Actor' ? actorUtils.getFirstToken(effect.parent) : null;
+    // Play it, unless one is on the token: then move ours (or one whose effect is gone) to this effect, and leave his normal Rage's alone.
+    const follow = safe(async effect => {
+        const token = D.on(effect) ? tokenOf(effect) : null;
+        if (!token) return;
+        const itemId = D.itemOf(effect), shown = showing(token);
+        if (shown.length) {
+            const move = shown.filter(x => ties(x).some(u => { if (u === effect.uuid) return false; const d = find(u); return !d || d.id === effect.id || D.ours(d, itemId); }));
+            if (move.length) await Sequencer.EffectManager.updateEffects({effects: move.map(x => x.id)}, {tiedDocuments: [effect.uuid]});
+            return;
+        }
+        // The effects take a moment to appear: a second call for the same rage in that time must not play it again.
+        const played = globalThis.nixRageAuraPlayed ??= new Map(), key = token.uuid + '|' + effect.id, now = Date.now();
+        if (now - (played.get(key) ?? 0) < 5000) return;
+        const create = animationUtils.getAnimation({source: 'chris-premades', identifier: 'rageDefault'})?.macros?.create;
+        if (!create) return;
+        played.set(key, now);
+        await create(effect, token);
+    });
+    // Sequencer ends what is tied to a deleted effect; this also ends what is tied to a copy of it or to an effect that no longer exists.
+    const end = safe(async (token, effectId) => {
+        if (!token) return;
+        const gone = showing(token).filter(x => ties(x).some(u => !find(u) || (effectId && u.endsWith('.ActiveEffect.' + effectId))));
+        if (gone.length) await Sequencer.EffectManager.endEffects({effects: gone.map(x => x.id)});
+    });
+    return {follow, end, tokenOf};
+};
+const withAura = fn => 'return await (async () => {\n    const D = (' + nixDemons14.toString() + ')();\n    const A = (' + nixRageAura14.toString() + ')(D, animationUtils, actorUtils);\n    return await (' + fn.toString() + ')();\n})();';
+const entryAura = (name, pass, fn) => ({name, event: 'effect', pass, macros: [{priority: 50, macro: withAura(fn)}]});
+// On the rage effect: effect / created and effect / deleted.
+const auraCreated = async () => { await A.follow(document); };
+const auraDeleted = async () => { await A.end(A.tokenOf(document), document.id); };
+// On the form's Demonic Shape effect: effect / created. The form was made with the rage already on it (no created event of its own).
+const auraOnForm = async () => {
+    const rage = D.demonRage(document.parent?.effects, document.flags?.world?.nixDemonicShape?.itemId);
+    if (rage) await A.follow(rage);
+};
+const entryDemons = (name, event, pass, priority, fn) => ({name, event, pass, macros: [{priority, macro: withDemons(fn)}]});
+
+// On the Demonic Shape activity: roll / activityPreTargeting / 50. The Known Forms + Equipment window, then the real use.
+const shapePre = async () => {
+    const act = document;
+    if (config?.midiOptions?.[D.FLAG]?.demonicShape) return;
+    const me = act.actor;
+    const title = act.name || 'Demonic Shape';
+    const no = text => { ui.notifications.warn(title + ': ' + text); return true; };
+    if (me.isPolymorphed) return no(me.name + ' is already in another form. Revert first.');
+    if (!token) return no('the token must be on the scene.');
+    const uses = D.wildShape(me, act);
+    if (!uses.item) return no('no Wild Shape feature to spend.');
+    if (!uses.ok) return no('no Wild Shape uses left.');
+    const forms = (await Promise.all(Array.from(act.profiles ?? []).map(async p => ({id: p._id, actor: p.uuid ? await fromUuid(p.uuid) : null})))).filter(f => f.actor);
+    if (!forms.length) return no('none of its forms was found in the world.');
+    const inputs = [['radio', D.formRows(forms, act.flags?.[D.FLAG]?.previousShape, a => D.tags(a, _loc, CONFIG.DND5E)),
+        {displayAsRows: true, legend: 'CHRISPREMADES.Macros.All.WildShape.KnownForms', radioName: 'shape'}]];
+    const equipment = D.gear(me);
+    if (equipment.length) inputs.push(['checkbox', await Promise.all(equipment.map(async i => ({label: i.name, name: 'items.' + i.id, options: {
+        tooltip: await uiUtils.enrichHTML(i.system.description.value, i.getRollData()), isChecked: D.worn(i), image: i.img}}))),
+        {displayAsRows: true, legend: 'TYPES.Item.equipment'}]);
+    const choices = await cat.applications.DialogApp.dialog(title, 'CHRISPREMADES.Macros.All.WildShape.Prompt', inputs, 'okCancel');
+    if (!choices?.buttons) return true;
+    const form = forms.find(f => f.id === choices.shape) ?? forms[0];
+    const {keep, updates} = D.gearPlan(me, choices.items);
+    if (updates.length) await documentUtils.updateEmbeddedDocuments(me, 'Item', updates);
+    await documentUtils.update(act, {['flags.' + D.FLAG + '.previousShape']: form.id});
+    const fresh = me.items.get(act.item.id)?.system.activities.get(act.id) ?? act;
+    await workflowUtils.syntheticActivityRoll(fresh, [token], {config: {transform: {profile: form.id}},
+        options: {[D.FLAG]: {demonicShape: true, items: keep.map(i => i.uuid)}}});
+    return true;
+};
+// On the Demonic Shape activity: roll / activityRollFinished / 50. Gear, rage effects and the way back, on the new form.
+const shapePost = async () => {
+    const form = workflow.transformedActors?.[0];
+    if (!form) return;
+    const me = workflow.actor, demons = workflow.item, act = workflow.activity;
+    const carry = D.toCarry(me.effects, form.effects, demons.id);
+    if (carry.length) await documentUtils.createEmbeddedDocuments(form, 'ActiveEffect', carry.map(e => e.toObject()), {keepId: true});
+    const carried = me.effects.filter(e => D.on(e) && D.ours(e, demons.id)).map(e => e.id);
+    const code = act.flags?.world?.nixDemonicShape ?? {};
+    const name = act.name || 'Demonic Shape', revertName = name + ': Revert', img = act.img || demons.img;
+    const [effect] = await effectUtils.createEffects(form, [{
+        name, img, showIcon: CONST.ACTIVE_EFFECT_SHOW_ICON?.ALWAYS ?? 2,
+        flags: {world: {nixDemonicShape: {itemId: demons.id, carried}}, dae: {specialDuration: ['zeroHP']},
+            cat: {identifier: D.FORM, specialDuration: ['incapacitated'], embeddedMacros: [
+                {name: 'Demonic Shape: revert', event: 'effect', pass: 'deleted', macros: [{priority: 50, macro: code.expire}]},
+                ...(code.aura ? [{name: 'Demonic Shape: rage aura', event: 'effect', pass: 'created', macros: [{priority: 50, macro: code.aura}]}] : [])]}}
+    }], {vae: [{type: 'use', name: revertName, itemIdentifier: D.REVERT}]}) ?? [];
+    if (!effect) return;
+    // Only what isn't on the form yet (the form keeps his items' ids).
+    const items = (workflow.workflowOptions?.[D.FLAG]?.items ?? []).map(uuid => fromUuidSync(uuid, {strict: false}))
+        .filter(i => i && !form.items.get(i.id)).map(i => i.toObject());
+    const activity = 'nixDemonRevertAc';
+    items.push({_id: 'nixDemonRevert00', name: revertName, type: 'feat', img, flags: {dnd5e: {dependentOn: effect.uuid}},
+        system: {identifier: D.REVERT, description: {value: '<p>Return to your own body. Demons Rage effects still running stay on you.</p>'},
+            activities: {[activity]: {_id: activity, type: 'utility', name: 'Revert', activation: {type: 'bonus', value: 1, override: true}, consumption: {targets: [], scaling: {allowed: false}},
+                range: {units: 'self', override: true}, target: {affects: {type: 'self'}, override: true, prompt: false},
+                flags: {cat: {embeddedMacros: [{name: 'Demonic Shape: use revert', event: 'roll', pass: 'activityRollFinished', macros: [{priority: 50, macro: code.revert}]}]}}}}}});
+    await documentUtils.createEmbeddedDocuments(form, 'Item', items, {keepId: true});
+    // dnd5e takes the form's lower Proficiency Bonus off its attacks (a form with no CR counts as +2); Rend uses his own.
+    for (const rend of form.items.filter(i => i.flags?.world?.nixRend)) for (const a of rend.system.activities ?? []) {
+        if (a.type === 'attack' && a.attack?.ability === 'str' && a.attack.bonus) await documentUtils.update(a, {'attack.bonus': ''});
+    }
+    const revert = actorUtils.getItemByIdentifier(form, D.REVERT);
+    if (revert) await actorUtils.addFavorites(form, [revert]);
+};
+// On the form's revert item: roll / activityRollFinished / 50. Ending the form's effect does the revert.
+const shapeRevert = async () => {
+    const effect = workflow.actor.effects.find(e => e.flags?.cat?.identifier === D.FORM);
+    if (effect) await documentUtils.deleteDocument(effect);
+    else await workflow.actor.revertOriginalForm();
+};
+// On the form's effect: effect / deleted (the GM's client). wildShapeExpire, plus Hit Dice and the Demons Rage effects.
+const shapeExpire = async () => {
+    const form = document.parent;
+    if (!form?.isPolymorphed) return;
+    const {itemId, carried} = document.flags?.world?.nixDemonicShape ?? {};
+    const keep = form.flags.dnd5e?.transformOptions;
+    const syncSlots = !keep?.keep?.includes('spells') && !keep?.spellLists?.length;
+    const slots = Object.entries(form.system.spells ?? {}).filter(([, slot]) => slot.max);
+    const items = form.items.contents;
+    // Conditions follow the form (as Chris's Premades 2 does); Demons Rage effects and Midi's marker are handled apart.
+    const isCondition = e => !D.fromItem(e, itemId) && e.flags?.cat?.identifier !== D.FORM && effectUtils.getConditions(e).size;
+    const snap = form.effects.contents.map(e => ({data: e.toObject(), condition: !!isCondition(e), id: e.id, active: e.active}));
+    const formUuid = form.uuid;
+    const reverted = await form.revertOriginalForm();
+    const original = reverted?.actor ?? reverted;
+    if (!original) return;
+    const ops = [];
+    const itemUpdates = [];
+    for (const item of items) {
+        const own = original.items.get(item.id);
+        if (!own) continue;
+        const upd = {};
+        if (item.hasLimitedUses && own.system.uses.spent !== item.system.uses.spent) upd['system.uses.spent'] = item.system.uses.spent;
+        if (item.type === 'class' && own.system.hd.spent !== item.system.hd.spent) upd['system.hd.spent'] = item.system.hd.spent;
+        for (const a of item.system.activities ?? []) {
+            const ownAct = own.system.activities.get(a.id);
+            if (a.uses?.max && ownAct && ownAct.uses.spent !== a.uses.spent) upd['system.activities.' + a.id + '.uses.spent'] = a.uses.spent;
+        }
+        if (Object.keys(upd).length) itemUpdates.push({_id: item.id, ...upd});
+    }
+    if (itemUpdates.length) ops.push({action: 'update', documentName: 'Item', parent: original, updates: itemUpdates});
+    const demons = D.syncBack(original.effects, snap.map(s => ({...s.data, id: s.id, active: s.active})), itemId, carried);
+    const conditions = snap.filter(s => s.condition).map(s => ({...s.data, id: s.id}));
+    const mine = e => { const {id, active, ...data} = e; return JSON.parse(JSON.stringify(data).replaceAll(formUuid + '.', original.uuid + '.')); };
+    const add = [...conditions.filter(e => !original.effects.get(e.id)), ...demons.add].map(mine);
+    const marker = original.effects.filter(e => D.fromItem(e, itemId) && e.flags?.['midi-qol']?.transformedActorUuids);
+    const remove = [...original.effects.filter(e => isCondition(e) && !conditions.some(c => c.id === e.id)), ...demons.remove, ...marker].map(e => e.id);
+    if (add.length) ops.push({action: 'create', documentName: 'ActiveEffect', parent: original, data: add, keepId: true});
+    if (remove.length) {
+        // Their "ended" macros already ran on the form: don't run them a second time here.
+        if (demons.remove.length) await documentUtils.updateEmbeddedDocuments(original, 'ActiveEffect', demons.remove.map(e => ({_id: e.id, 'flags.cat.embeddedMacros': []})));
+        ops.push({action: 'delete', documentName: 'ActiveEffect', parent: original, ids: remove});
+    }
+    // What Nix Fix keeps on a running rage (Earth Shatter used, who Life-Giving Force helped) comes back with it.
+    const notes = original.effects.filter(e => D.ours(e, itemId)).map(e => ({_id: e.id, now: e.flags?.world, next: snap.find(s => s.id === e.id)?.data.flags?.world}))
+        .filter(u => u.next && JSON.stringify(u.now ?? {}) !== JSON.stringify(u.next)).map(u => ({_id: u._id, 'flags.world': u.next}));
+    if (notes.length) ops.push({action: 'update', documentName: 'ActiveEffect', parent: original, updates: notes});
+    if (ops.length) await documentUtils.modifyBatch(ops);
+    // The aura was tied to the form's copy of the rage: move it to his own, or end it with a rage that ended.
+    const rage = D.demonRage(original.effects, itemId);
+    if (rage) await A.follow(rage);
+    else await A.end(actorUtils.getFirstToken(original));
+    if (syncSlots) {
+        const upd = {};
+        for (const [key, slot] of slots) if (original.system.spells[key] && original.system.spells[key].value !== slot.value) upd['system.spells.' + key + '.value'] = slot.value;
+        if (Object.keys(upd).length) await documentUtils.update(original, upd);
+    }
+};
+// On Demons Rage: roll / actorOptionalBonusDamage / 100 (Chris's Premades 2's rageDamage, 2024 rules).
+const demonsRageDamage = async () => {
+    const bonus = D.rageBonus({actor: workflow.actor, itemId: document.id, ability: workflow.activity?.ability,
+        weaponAttack: workflowUtils.isAttackType(workflow, 'weaponAttack'), hits: workflow.hitTargets?.count ?? workflow.hitTargets?.size ?? 0});
+    if (bonus) return new DamageBonus(document, {formula: String(bonus), optional: false});
+};
+// On Demons Rage: roll / actorPreambleComplete / 100 (Chris's Premades 2's raging.spellcasting). CAT refunds the cast.
+const demonsRageSpells = async () => {
+    if (workflow.item?.type !== 'spell') return;
+    const effects = workflow.actor.appliedEffects ?? workflow.actor.effects;
+    if (!D.demonRage(effects, document.id) || D.cprRage(effects)) return;   // his normal Rage blocks spells itself
+    ui.notifications.warn(document.name + (workflow.activity?.duration?.concentration ? ': no Concentration while raging.' : ': no spells while raging.'));
+    workflow.aborted = true;
+};
+// On the rage activity: roll / activityPreambleComplete / 100 (rage.mjs preChecks): starting the rage ends Concentration.
+const demonsRageConcentration = async () => {
+    const effects = Array.from(workflow.actor.concentration?.effects ?? []);
+    if (!effects.length) return;
+    ui.notifications.warn(workflow.item.name + ': Concentration ends.');
+    await documentUtils.deleteEmbeddedDocuments(workflow.actor, 'ActiveEffect', effects.map(e => e.id));
+};
+
 // ---- Great Weapon Master ------------------------------------------------------------
 // roll / actorDamageRollBonuses / 250: +PB on a Heavy weapon hit (Attack action, his turn).
 const gwmDamage = async () => {
@@ -183,7 +488,7 @@ const gwmHew = async () => {
     const pick = await dialogUtils.selectTargetDialog(feat.name + ': Hew',
         why + '. Make one attack with ' + workflow.item.name + ' as a Bonus Action? Choose the target (or Cancel).', enemies.map(t => t.document),
         {skipDeadAndUnconscious: false, coverToken: mine.document, displayDistance: true, userId});
-    const target = (pick?.[0]?.document ?? pick?.[0])?.object;
+    const target = (pick?.result !== undefined ? pick.result : (pick?.[0]?.document ?? pick?.[0]))?.object;   // CAT 0.1.9: {result, skip}
     if (!target) return;
     if (inCombat) await MidiQOL.setBonusActionUsed(me);
     const activity = workflow.activity;
@@ -238,7 +543,7 @@ const sentinel = async () => {
 const shatterGate = async () => {
     const me = workflow.actor;
     const isRage = e => !e.disabled && (e.flags?.cat?.identifier === 'rage' || e.flags?.['chris-premades']?.info?.identifier === 'rage'
-        || /^(rage|raging|demons? rage|demon'?s rage)/i.test(e.name.trim()));
+        || /^(rage|raging|demonic rage|demons? rage|demon'?s rage)/i.test(e.name.trim()));
     const rage = me.effects.find(isRage);
     if (!rage) { ui.notifications.warn(workflow.activity.name + ': only while raging.'); return true; }
     if (rage.flags?.world?.nixShatterUsed) {
@@ -406,7 +711,98 @@ else {
         + (demonsRage ? 'Ours covers <b>' + demonsRage.name + '</b>: starting it grants the Vitality Surge temp HP, and Life-Giving Force asks at the start of each of his turns while raging.' : '') + '</li>');
     if (rageItem && premadeOn(rageItem) !== 'cpr2') report.push('<li><b>Rage</b> has no Chris\'s Premades 2 automation: apply it in the Medkit.</li>');
 }
-if (demonsRage && premadeOn(demonsRage) === 'cpr1') report.push('<li><b>Decide:</b> ' + demonsRage.name + ' is still tagged as Chris\'s Premades 1\'s Rage. On v14 nothing reads that tag, so it no longer adds the Rage damage bonus or the CPR rage behaviour; it only applies its own effects (resistances, Strength advantage). Either start rages with his <b>Rage</b> feature (Chris\'s Premades 2) and use Demons Rage for its demonic options, or add the Rage damage to Demons Rage\'s effect by hand. Don\'t apply Chris\'s Premades 2\'s Rage onto Demons Rage: the Medkit would rebuild its activities and drop Demonic Gamble.</li>');
+
+// ---- 1b. Demons Rage: Demonic Shape, Rage damage, Demonic Gamble ------------------------------
+if (demonsRage) {
+    // Its identifier is "rage", so CAT's Medkit offers Chris's Premades 2's Rage for it and "apply all" would rebuild it.
+    if (!demonsRage.flags?.cat?.ignoreItem) await demonsRage.update({'flags.cat.ignoreItem': true});
+    await setCat(demonsRage, ['Demons Rage: rage damage', 'Demons Rage: no spells'], [
+        entryDemons('Demons Rage: rage damage', 'roll', 'actorOptionalBonusDamage', 100, demonsRageDamage),
+        entryDemons('Demons Rage: no spells', 'roll', 'actorPreambleComplete', 100, demonsRageSpells)]);
+    const rageAct = demonsRage.system.activities.get('utilityRageclass');
+    if (rageAct) await setCat(rageAct, ['Demons Rage: concentration'], [entry('Demons Rage: concentration', 'roll', 'activityPreambleComplete', 100, demonsRageConcentration)]);
+    else report.push('<li><b>' + demonsRage.name + ':</b> its rage activity was not found, so starting the rage won\'t end Concentration.</li>');
+    const barbarian = actor.items.find(i => i.type === 'class' && i.system.identifier === 'barbarian');
+    report.push('<li>' + demonsRage.name + ': while its rage runs, hits with a Strength weapon or Unarmed Strike add his Barbarian Rage Damage (also in the demon form; not while his normal Rage is on, which adds its own). Spells can\'t be cast during it (the slot comes back), and starting it ends Concentration. '
+        + (barbarian ? '' : '<b>No Barbarian class found: nothing to add.</b> ') + 'The Medkit\'s "apply all" skips it now; <b>don\'t apply an automation to it by hand</b>.</li>');
+    // "Demonic Rage", or "Demons Rage" since Nix renamed it (2026-11-30).
+    const rageFx = demonsRage.effects.find(e => /^(demonic rage|demon'?s'? rage)$/i.test(e.name.trim()));
+    if (!rageFx) report.push('<li><b>' + demonsRage.name + ':</b> no "Demonic Rage" / "Demons Rage" effect on the item, so its resistances were not checked and it has no aura.</li>');
+    else {
+        const had = rageFx.toObject().system?.changes ?? [], next = demonicRageChanges(had);
+        const changed = JSON.stringify(had) !== JSON.stringify(next);
+        if (changed) await rageFx.update({'system.changes': next});
+        await setCat(rageFx, ['Demons Rage: aura', 'Demons Rage: aura end'], [entryAura('Demons Rage: aura', 'created', auraCreated), entryAura('Demons Rage: aura end', 'deleted', auraDeleted)]);
+        report.push('<li>Rage animation: Chris\'s Premades 2\'s red Rage, with the aura while the effect is on him (also in the demon form; needs Sequencer and JB2A Patreon).'
+            + (rageFx.flags?.autoanimations?.isEnabled ? ' <b>Automated Animations also has one on this effect: turn it off, or both show.</b>' : '') + '</li>');
+        report.push('<li>' + rageFx.name + ' effect: Bludgeoning, Piercing and Slashing resistance, advantage on Strength checks and saves, and the raging flag Branches of the Tree checks'
+            + (changed ? ' (fixed; <b>a rage already running keeps the old one, start it again</b>)' : '') + '.</li>');
+    }
+    if (rageAct) {
+        // The rage activity listed an effect that no longer exists on the item.
+        const listed = rageAct.toObject().effects ?? [], real = listed.filter(e => demonsRage.effects.get(e._id));
+        if (real.length && real.length !== listed.length) await rageAct.update({effects: real});
+    }
+    const shape = demonsRage.system.activities.get('xCReu09PRuia0euN') ?? demonsRage.system.activities.contents.find(a => a.type === 'transform');
+    const wild = actor.items.find(i => i.type === 'feat' && (i.system.identifier === 'wild-shape' || lc(i.name) === 'wild shape'));
+    if (!shape) report.push('<li><b>Demonic Shape</b> (transform activity) not found on ' + demonsRage.name + '.</li>');
+    else if (!wild) report.push('<li><b>Demonic Shape:</b> he has no Wild Shape feature to spend, so it was left as it is.</li>');
+    else {
+        const src = shape.toObject();
+        const was = (src.consumption?.targets ?? []).find(t => t.type === 'itemUses');
+        const upd = {'consumption.targets': [{type: 'itemUses', value: '1', target: wild.id, scaling: {}}],
+            'flags.world.nixDemonicShape': {revert: withDemons(shapeRevert), expire: withAura(shapeExpire), aura: withAura(auraOnForm)}};
+        // With "Items" kept, every item comes along whatever the window says; the window decides now (as in Wild Shape).
+        const dropItems = (src.settings?.keep ?? []).includes('items');
+        if (dropItems) upd['settings.keep'] = src.settings.keep.filter(k => k !== 'items');
+        await shape.update(upd);
+        await setCat(demonsRage.system.activities.get(shape.id), ['Demonic Shape: window', 'Demonic Shape: form'], [
+            entryDemons('Demonic Shape: window', 'roll', 'activityPreTargeting', 50, shapePre),
+            entryDemons('Demonic Shape: form', 'roll', 'activityRollFinished', 50, shapePost)]);
+        report.push('<li>Demonic Shape: opens the Known Forms / Equipment window (' + (src.profiles?.length ?? 0) + ' forms), spends 1 ' + wild.name + ' use'
+            + (was && String(was.value) !== '1' ? ' (it spent ' + was.value + ')' : '') + ', brings the chosen gear and his Demons Rage effects, and puts a revert item on the form. Reverting doesn\'t end the rage; the rage ending doesn\'t revert.'
+            + (dropItems ? ' Its "keep items" setting was switched off so the Equipment boxes decide.' : '') + '</li>');
+    }
+    // The forms' Rend attacks, on the world actors Demonic Shape points at.
+    if (shape) {
+        const done = [], missing = [];
+        for (const p of shape.toObject().profiles ?? []) {
+            const form = p.uuid && !p.uuid.startsWith('Compendium.') ? await fromUuid(p.uuid) : null;
+            const rend = form?.items.find(i => /^rend\b/i.test(i.name.trim()));
+            const attack = rend?.system.activities.contents.find(a => a.type === 'attack');
+            if (!attack) { missing.push(form?.name ?? p.uuid ?? p._id); continue; }
+            await attack.update(rendUpdate(attack.toObject()));
+            if (!rend.flags?.world?.nixRend) await rend.update({'flags.world.nixRend': true});
+            done.push(form.name);
+        }
+        if (done.length) report.push('<li>Rend on ' + done.join(', ') + ': a Strength attack (Strength + Proficiency to hit, Strength to damage), so the Rage damage counts. A form already taken keeps the old one.</li>');
+        if (missing.length) report.push('<li><b>Rend</b> not found on: ' + missing.join(', ') + '.</li>');
+    }
+    // Demonic Gamble and Blood Price: keep the macros in step with the module (they are also their own Nix Fix entries).
+    const moduleMacro = async (file, marker) => {
+        try {
+            const res = await fetch(foundry.utils.getRoute('modules/nix-module/automations/fools-journey/quez/v14/' + file) + '?v=' + (game.modules.get('nix-module')?.version ?? ''), {cache: 'no-cache'});
+            const code = res.ok ? await res.text() : '';
+            return code.includes(marker) ? code : null;
+        } catch (err) { console.warn('Quez fixes (v14): could not load ' + file, err); return null; }
+    };
+    const price = await moduleMacro('blood-price-embedded.js', 'BLOOD PRICE: Chris');
+    if (!price) report.push('<li><b>Blood Price:</b> could not load its macro from the module. Apply "Blood Price" in the Nix Fix window instead.</li>');
+    else {
+        await setCat(demonsRage, ['Blood Price'], [{name: 'Blood Price', event: 'save', pass: 'actorBonus', macros: [{priority: 50, macro: price}]}]);
+        report.push('<li>Blood Price: only while the Demons Rage rage is on him (his normal Rage doesn\'t count; the demon form does).</li>');
+    }
+    const gamble = demonsRage.system.activities.get('1ElBYWonGdYEqfUk') ?? actByName(demonsRage, 'Demonic Gamble');
+    if (!gamble) report.push('<li><b>Demonic Gamble</b> activity not found on ' + demonsRage.name + '.</li>');
+    else {
+        const code = await moduleMacro('demonic-gamble-embedded.js', 'DEMONIC GAMBLE: Chris');
+        if (!code) report.push('<li><b>Demonic Gamble:</b> could not load its macro from the module. Apply "Demonic Gamble" in the Nix Fix window instead.</li>');
+        else {
+            await setCat(gamble, ['Demonic Gamble'], [{name: 'Demonic Gamble', event: 'roll', pass: 'activityPreItemRoll', macros: [{priority: 50, macro: code}]}]);
+            report.push('<li>Demonic Gamble: only while the Demons Rage rage is on him (his normal Rage doesn\'t count; the demon form does).</li>');
+        }
+    }
+}
  
 // ---- 2. Great Weapon Master ------------------------------------------------------------------
 const gwm = find(/great weapon master/i);

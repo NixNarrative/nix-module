@@ -94,7 +94,8 @@ if (old) {
 const fx = item.effects.find(e => e.flags?.[MOD]?.bloodriftMastery);
 const fxData = {name: 'Mastery of Bloodrift', img: item.img, transfer: true,
     description: 'Proficiency with every Bloodrift form and its Weapon Mastery. Bloodsight: perceives the blood of living creatures within 60 ft through cover and illusions.',
-    changes: ['shortsword', 'longsword', 'greatsword'].map(v => ({key: 'system.traits.weaponProf.mastery.value', mode: CONST.ACTIVE_EFFECT_MODES.ADD, value: v, priority: 20})),
+    // 1.8.0: an NPC has no weaponProf (character-only in dnd5e); the change would break its sheet.
+    changes: actor.type === 'npc' ? [] : ['shortsword', 'longsword', 'greatsword'].map(v => ({key: 'system.traits.weaponProf.mastery.value', mode: CONST.ACTIVE_EFFECT_MODES.ADD, value: v, priority: 20})),
     flags: {[MOD]: {bloodriftMastery: true}}};
 if (fx) await fx.update(fxData); else await item.createEmbeddedDocuments('ActiveEffect', [fxData]);
 // Right form, ability and Unleashing DC for the current Gauge.

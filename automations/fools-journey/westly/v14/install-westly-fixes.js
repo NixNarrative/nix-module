@@ -191,7 +191,8 @@ const awe = async () => {
     const pick = await dialogUtils.selectTargetDialog(workflow.activity.name,
         'Choose the creatures within 30 ft that must make a Wisdom save or be Charmed.', near.map(t => t.document),
         {type: 'multiple', maxAmount: near.length, skipDeadAndUnconscious: false, coverToken: mine.document, displayDistance: true, preselected, userId});
-    const chosen = (Array.isArray(pick?.[0]) ? pick[0] : []).map(p => (p?.document ?? p)?.object ?? p).filter(Boolean);
+    const list = Array.isArray(pick?.result) ? pick.result : (Array.isArray(pick?.[0]) ? pick[0] : []);   // CAT 0.1.9: {result, skip}
+    const chosen = list.map(p => (p?.document ?? p)?.object ?? p).filter(Boolean);
     await workflowUtils.updateTargets(workflow, chosen);
 };
 // Fancy Footwork: roll / actorRollFinished / 60.
@@ -297,11 +298,22 @@ for (const [blade, type] of [[nocturna, 'necrotic'], [solaris, 'radiant']]) {
         await act.update({'damage.parts': keep.map(pt => (typeof pt.toObject === 'function' ? pt.toObject() : foundry.utils.deepClone(pt)))});
         moved++;
     }
-    const add = !has && (moved || !bonus);
+    // 1.8.0 (Nix 2026-11-30): only add the term when the separate part was actually taken off. 1.7.9 also added it
+    // when no exact "1d6 <type>" part was found and the bonus was empty, so a blade whose extra die was in a part with
+    // another type (Nocturna's had become 1d6 piercing) kept that part AND got the term: 2d6 piercing + 1d6 necrotic.
+    const add = !has && moved > 0;
+    // A plain 1d6 part left on an attack (no bonus, untyped or the weapon's own type) next to the term = the old
+    // extra die counted twice. Reported, not deleted (it could be deliberate).
+    const baseTypes = [...(blade.system.damage?.base?.types ?? [])];
+    const strays = (has || add) ? (blade.system.activities?.contents ?? []).filter(act => (act.damage?.parts ?? []).some(pt => !pt.custom?.enabled
+        && pt.number === 1 && pt.denomination === 6 && !String(pt.bonus ?? '').trim()
+        && ((pt.types ? [...pt.types] : []).length === 0 || (pt.types ? [...pt.types] : []).every(t => baseTypes.includes(t))))) : [];
     if (add) await blade.update({'system.damage.base.bonus': bonus ? bonus + ' + ' + term : term});
     if (add) report.push('<li><b>' + blade.name + ':</b> extra ' + term + ' now rolls with the weapon\'s piercing damage (one damage roll per hit).</li>');
     else if (has) report.push('<li>' + blade.name + ': extra ' + type + ' already on the weapon roll (' + bonus + ')' + (moved ? '; removed a leftover separate ' + type + ' part' : '') + '.</li>');
-    else report.push('<li><b>Check ' + blade.name + ':</b> no separate 1d6 ' + type + ' part found and its damage bonus is "' + bonus + '": left alone.</li>');
+    else report.push('<li><b>Check ' + blade.name + ':</b> no separate 1d6 ' + type + ' part found (damage bonus "' + bonus + '"): nothing moved, nothing added.</li>');
+    if (strays.length) report.push('<li><b>Check ' + blade.name + ' (' + strays.map(a => a.name || a.type).join(', ') + '):</b> an extra plain 1d6 '
+        + (baseTypes.join('/') || 'untyped') + ' damage part is still on the attack, on top of ' + term + ' in the weapon\'s damage. If the sheet shows 2d6, delete that part.</li>');
 }
 
 // ---- 1. Cunning Strike: Radiant / Silent Strike, Goad, Awe ------------------------------------
