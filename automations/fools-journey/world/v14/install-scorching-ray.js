@@ -87,8 +87,8 @@ const rays = async () => {
         const t = plan[i];
         // A creature already down: its remaining rays are lost only if there were other creatures to pick.
         if (!t?.actor || ((t.actor.system.attributes?.hp?.value ?? 1) <= 0 && targets.length > 1)) continue;
-        const wf = await workflowUtils.syntheticActivityRoll(bolt, [t.document ?? t], {consumeResources: false, spellSlot: false,
-            options: {workflowOptions: {targetConfirmation: 'none', cat: {nixRay: i}}}});
+        const wf = await workflowUtils.syntheticActivityRoll(bolt, [t.document ?? t], nixFast({consumeResources: false, spellSlot: false,
+            options: {workflowOptions: {targetConfirmation: 'none', cat: {nixRay: i}}}}));
         const hit = Array.from(wf?.hitTargets ?? []).some(h => (h.document ?? h)?.id === t.document?.id);
         await playRay(t, !hit);
     }

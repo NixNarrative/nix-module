@@ -32,7 +32,8 @@ assert.ok(u.isCatAdapter);
 await u.workflowUtils.syntheticItemRoll({name: 'it'}, [placeable], {consumeUsage: true});
 const [, [, targets, opts]] = calls.find(c => c[0] === 'syntheticItemRoll');
 assert.equal(targets[0], tokDoc, 'placeable -> TokenDocument');
-assert.deepEqual(opts, {consumeResources: false, spellSlot: false, options: {workflowOptions: {targetConfirmation: 'none'}}},
+// 1.8.1: and autoFastAttack (no dnd5e attack window; CAT 1.0.0 stopped passing it, scripts/fast-attack.mjs).
+assert.deepEqual(opts, {consumeResources: false, spellSlot: false, options: {workflowOptions: {targetConfirmation: 'none', autoFastAttack: true}}},
   '1.7.4: a roll at targets Nix Fix chose carries Midi\'s no-Target-Confirmation option; 1.7.5: CAT 0.1.9 dropped consumeUsage, so it is not passed');
 calls.length = 0;
 await u.workflowUtils.syntheticActivityRoll({name: 'act'}, [placeable], {consumeUsage: true, consumeResources: true});
@@ -63,10 +64,10 @@ assert.equal(E.fixedTargets([1], {confirmTargets: true}).options, undefined, 'co
 { const given = {options: {workflowOptions: {k: 1}}}; E.fixedTargets([1], given); assert.deepEqual(given, {options: {workflowOptions: {k: 1}}}, 'the caller\'s object is not changed'); }
 calls.length = 0;
 await u.workflowUtils.syntheticItemRoll({name: 'it'}, [], {consumeUsage: true});
-assert.equal(calls[0][1][2].options, undefined, 'CAT: no targets, no option');
+assert.deepEqual(calls[0][1][2].options, {workflowOptions: {autoFastAttack: true}}, 'CAT: no targets, no Target Confirmation option (1.8.1: only autoFastAttack)');
 calls.length = 0;
 await u.workflowUtils.syntheticItemRoll({name: 'it'}, [placeable], {confirmTargets: true});
-assert.equal(calls[0][1][2].options, undefined); assert.equal('confirmTargets' in calls[0][1][2], false, 'confirmTargets is ours, not passed to CAT');
+assert.deepEqual(calls[0][1][2].options, {workflowOptions: {autoFastAttack: true}}); assert.equal('confirmTargets' in calls[0][1][2], false, 'confirmTargets is ours, not passed to CAT');
 calls.length = 0;
 await u.workflowUtils.syntheticActivityDataRoll({_id: 'a'}, {name: 'item'}, {name: 'actor'}, [placeable], {});
 const sadr = calls.find(c => c[0] === 'syntheticActivityDataRoll')[1];

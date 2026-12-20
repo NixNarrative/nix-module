@@ -81,7 +81,7 @@ const bashAsk = async () => {
     if (workflow.nixBashStamp) await feat.setFlag('world', 'nixBashTurn', workflow.nixBashStamp);
     const bash = feat.system.activities.find(a => a.name === 'Shield Bash');
     if (!bash) return;
-    const wf = await workflowUtils.syntheticActivityRoll(bash, [target.document ?? target], {options: {workflowOptions: {targetConfirmation: 'none', nixBash: true}}});
+    const wf = await workflowUtils.syntheticActivityRoll(bash, [target.document ?? target], nixFast({options: {workflowOptions: {targetConfirmation: 'none', nixBash: true}}}));
     const failed = wf?.failedSaves?.size ? Array.from(wf.failedSaves) : [];
     for (const t of failed) {
         try { await tokenUtils.slideToken(t.document, {sourceToken: mine.document, distance: 5}); }
@@ -159,7 +159,7 @@ const rebuke = async () => {
         // CAT 0.1.9: only consumeResources / spellSlot count. Free cast: spend the spell's own use, no slot.
         // Slot cast: spend that slot, not the free use.
         const opts = pick === 'free' ? {consumeResources: true, spellSlot: false} : {consumeResources: false, spellSlot: true, config: {spell: {slot: pick}}};
-        workflowUtils.syntheticActivityRoll(activity, [foe.document ?? foe], {...opts, userId, options: {workflowOptions: {targetConfirmation: 'none'}}});
+        workflowUtils.syntheticActivityRoll(activity, [foe.document ?? foe], nixFast({...opts, userId, options: {workflowOptions: {targetConfirmation: 'none'}}}));
     }, 300);
 };
 // Adamantine Plate: roll / targetAttackRoll / 100 (targetAttackRollComplete is read-only on v14).

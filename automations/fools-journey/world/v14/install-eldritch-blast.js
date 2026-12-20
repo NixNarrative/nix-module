@@ -143,7 +143,7 @@ const beams = async () => {
             for (let i = 0; i < plan.length; i++) {
                 const t = plan[i];
                 if (!t.actor || ((t.actor.system.attributes?.hp?.value ?? 1) <= 0 && plan.length > 1)) { luckyQueues[t.actor?.uuid]?.shift(); continue; }   // already down
-                await workflowUtils.syntheticActivityRoll(beam, [t.document ?? t], {options: {workflowOptions: {targetConfirmation: 'none', cat: {nixBeam: i}}}});
+                await workflowUtils.syntheticActivityRoll(beam, [t.document ?? t], nixFast({options: {workflowOptions: {targetConfirmation: 'none', cat: {nixBeam: i}}}}));
             }
         } finally {
             workflow.targets = new Set();                                // Chris's Premades 2's splitter stands down
@@ -196,7 +196,7 @@ const beams = async () => {
             queue[dmgFaces] = [...v.dmg];
             current = '[' + t.document.name + ']';
             if (!t.actor || ((t.actor.system.attributes?.hp?.value ?? 1) <= 0 && plan.length > 1)) { luckyQueues[t.actor?.uuid]?.shift(); continue; }   // already down
-            await workflowUtils.syntheticActivityRoll(beam, [t.document ?? t], {options: {workflowOptions: {targetConfirmation: 'none', cat: {nixBeam: i}}}});
+            await workflowUtils.syntheticActivityRoll(beam, [t.document ?? t], nixFast({options: {workflowOptions: {targetConfirmation: 'none', cat: {nixBeam: i}}}}));
             queue[20] = []; queue[dmgFaces] = [];
         }
     } finally {

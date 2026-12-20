@@ -323,10 +323,11 @@ const ravenMerge = async () => {
     let api = [];
     try { api = [summonUtils.getSummons?.(me) ?? []].flat(); } catch { api = []; }
     for (const s of api) { if (s?.uuid) strings.add(s.uuid); if (s?.id) strings.add(s.id); }
-    const pointsAtMe = t => { const s = new Set(); const w = o => { if (!o) return; if (typeof o === 'string') s.add(o); else if (typeof o === 'object') Object.values(o).forEach(w); }; w(t.actor?.flags?.cat); w(t.actor?.flags?.['chris-premades']?.summons); return s.has(me.uuid) || s.has(me.id); };
+    const pointsAtMe = t => { const s = new Set(); const w = o => { if (!o) return; if (typeof o === 'string') s.add(o); else if (typeof o === 'object') Object.values(o).forEach(w); }; w(t.actor?.flags?.cat); w(t.actor?.flags?.['chris-premades']?.summons); w(t.actor?.flags?.['nix-module']?.vestigeOf); return s.has(me.uuid) || s.has(me.id); };
     const raven = canvas.tokens.placeables.find(t => t.actor && t.id !== myToken.id && !t.document.hidden
         && (strings.has(t.id) || strings.has(t.document.uuid) || strings.has(t.actor.uuid)))
         ?? canvas.tokens.placeables.find(t => t.actor && t.id !== myToken.id && !t.document.hidden && pointsAtMe(t));
+    // 1.8.1: Nethtari (CotRQ)'s Vestige Companion is her raven too (flags.nix-module.vestigeOf).
     if (!raven) return ui.notifications.warn('Soul of the Raven: summon your raven first (Find Familiar).');
     if (tokenUtils.getDistance(myToken.document, raven.document) > 5) return ui.notifications.warn('Soul of the Raven: the raven must be perched on your shoulder (within 5 ft).');
     const move = raven.actor.system.attributes.movement ?? {};

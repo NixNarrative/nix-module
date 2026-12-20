@@ -261,7 +261,7 @@ const flareAttacked = async () => {
     if (!improved || !attacked.actor) return;
     const heal = improved.system.activities.contents.find(a => a.type === 'heal');
     if (!heal) return;
-    await workflowUtils.syntheticActivityRoll(heal, [attacked], {options: {workflowOptions: {targetConfirmation: 'none', nixWardingFlare: true}}});
+    await workflowUtils.syntheticActivityRoll(heal, [attacked], nixFast({options: {workflowOptions: {targetConfirmation: 'none', nixWardingFlare: true}}}));
 };
  
 // =====================================================================
@@ -412,6 +412,17 @@ else report.push('<li>Warding Flare' + (improved ? ' + Improved' : '') + ' (Nix 
     if (cpr1.length) report.push('<li><i>Still tagged for Chris\'s Premades 1 (does nothing on v14; re-apply in the Medkit if Chris\'s Premades 2 has it): ' + cpr1.map(i => i.name).join(', ') + '.</i></li>');
     const oldFx = actor.effects.filter(e => e.flags?.['chris-premades'] && !e.flags?.cat);
     if (oldFx.length) report.push('<li><i>Old Chris\'s Premades 1 effect(s) on her: ' + oldFx.map(e => e.name).join(', ') + '. Delete them.</i></li>');
+}
+ 
+// ---- 6. Sun Stone Amulet (1.8.1): made on her sheet if missing (found by its Nix Fix flag), refreshed when re-run ----
+{
+    const items = game.modules.get('nix-module')?.api?.nixItems;
+    if (!items) report.push('<li><b>Sun Stone Amulet</b>: needs Nix Fix 1.8.1 or later.</li>');
+    else {
+        const {item, created} = await items.ensureActorItem(actor, items.sunStoneData());
+        report.push('<li>' + item.name + ': ' + (created ? '<b>added to her inventory</b>, unequipped and not attuned' : 'refreshed')
+            + '. Attuned and worn: +1 Channel Divinity use, and Turn Undead (Sear Undead), Radiance of the Dawn and Divine Spark reach twice as far.</li>');
+    }
 }
  
 await ChatMessage.create({whisper: [game.user.id], content: '<b>Vina fixes (v14) on ' + actor.name + '</b><ul>' + report.join('') + '</ul>'});

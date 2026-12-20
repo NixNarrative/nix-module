@@ -166,7 +166,8 @@ export function absorbLightning(ditem, hp) {
     const deltaTemp = total > 0 ? Math.min(tempNow, total) : 0;
     const deltaHP = Math.min(Math.max(total - deltaTemp, -missing), value);
     ditem.totalDamage = damage;
-    ditem.healingAdjustedTotalDamage = total;
+    // 1.8.1: Midi 14.7 made this a deprecated shim (setting it changes nothing, logs a warning until 14.8.0); v13 Midi still reads it.
+    if (!Object.getOwnPropertyDescriptor(ditem, 'healingAdjustedTotalDamage')?.set) ditem.healingAdjustedTotalDamage = total;
     ditem.oldHP = value;
     ditem.hpDamage = deltaHP;
     ditem.newHP = value - deltaHP;

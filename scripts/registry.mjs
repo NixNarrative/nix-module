@@ -36,7 +36,9 @@ export const CAMPAIGNS = {
 // Actors named "(old)", "(copy)", "(updated)" etc. are ranked last.
 export const CHARACTERS = {
     bangiras: {name: 'Bangiras', campaign: 'fools-journey', match: [/^bangiras\b/i]},
-    nethtari: {name: 'Nethtari', campaign: 'fools-journey', match: [/^nethtari\b/i]},
+    nethtari: {name: 'Nethtari', campaign: 'fools-journey', match: [/^nethtari\b(?!.*\bcotrq\b)/i]},
+    // 1.8.1: her Champion of the Raven Queen copy (spell points, Knowledge of Past Lives, Vestige Companion).
+    'nethtari-cotrq': {name: 'Nethtari (CotRQ)', campaign: 'fools-journey', match: [/^nethtari\b.*\bcotrq\b/i]},
     quez: {name: 'Quez', campaign: 'fools-journey', match: [/^quez\b/i]},
     westly: {name: 'Westly', campaign: 'fools-journey', match: [/^westly\b/i]},
     earwyn: {name: 'Earwyn', campaign: 'fools-journey', match: [/^earwyn\b/i]},
@@ -72,6 +74,10 @@ const jte = f => 'journey-to-the-east/' + f;
  
 export const ENTRIES = [
     // ---------------- World installers (shared between campaigns) ----------------
+    // 1.8.1: v14 only. CAT 0.1.13+ offers a Mass Apply of outdated automations that would wipe Nix Fix's code.
+    {id: 'protect-mass-apply', title: 'Protect Nix Fix items from Mass Apply', kind: 'world', campaigns: [FJ, JTE, EE, CR], order: 9,
+        v14: {file: fj('world/v14/install-protect-mass-apply.js')},
+        does: 'v14: every item carrying Nix Fix code (every actor, unlinked tokens, Items sidebar) gets "Ignore in mass apply", so CAT\'s outdated-automations card / Medkit Mass Apply / D&D Beyond re-import skip it. Run it before updating Chris\'s Premades / CAT, and again after re-applying one of them in its Medkit. v13: nothing to do.'},
     {id: 'counterspell', title: 'Counterspell (Spell Duel + Subtle)', kind: 'world', file: fj('world/install-counterspell.js'), campaigns: [FJ, JTE, CR], order: 10,
         v14: {file: fj('world/v14/install-counterspell.js')},
         does: 'Spell Duel Counterspell on every Counterspell in the world; Subtle Spell casts cannot be countered. Turn OFF Gambit\'s Counterspell.'},
@@ -110,6 +116,13 @@ export const ENTRIES = [
         actors: ['bangiras', 'vina'], allAtOnce: true,
         v14: {retired: 'Chris\'s Premades 2\'s Hold Person / Hold Monster paralyze and repeat the Wisdom save at the end of each turn with the spell\'s DC. Apply them in the Medkit (Vina\'s Hold Person). Bangiras\'s fixes keep his Hold Monster DC live.'},
         does: 'End-of-turn Wisdom save with the live DC on each caster\'s Hold spells.'},
+    // 1.8.1: homebrew items made in the Items sidebar (v14 only); their rules are Nix Fix runtime (scripts/nix-items.mjs).
+    {id: 'hide-wild-guardian', title: 'Hide of the Wild Guardian (create item)', kind: 'world', campaigns: [FJ], order: 18,
+        v14: {file: fj('world/v14/install-hide-wild-guardian.js')},
+        does: 'v14: makes / refreshes the Hide of the Wild Guardian in the Items sidebar. Attunement by a druid or barbarian only; attuned: +1 AC and saves, Advantage on Wisdom saves; raging or wild shaped: immune to Charmed and Frightened (switches by itself). Not on anyone yet. v13: nothing to do.'},
+    {id: 'blairs-shadow-boots', title: 'Blair\'s Shadow Boots (create item)', kind: 'world', campaigns: [FJ], order: 18.1,
+        v14: {file: fj('world/v14/install-blairs-shadow-boots.js')},
+        does: 'v14: makes / refreshes Blair\'s Shadow Boots in the Items sidebar (uncommon, no attunement): Advantage on Stealth checks while equipped. Not on anyone yet. v13: nothing to do.'},
     {id: 'diagnose-oa', title: 'Diagnose opportunity attacks', kind: 'tool', file: fj('world/diagnose-opportunity-attacks.js'), campaigns: [FJ, JTE], order: 90, manual: true,
         v14: {file: fj('world/v14/diagnose-opportunity-attacks.js')},
         does: 'Read-only report of opportunity attack settings and combatants.'},
@@ -152,6 +165,16 @@ export const ENTRIES = [
     {id: 'nethtari-thunderstorm', title: 'Bottled Thunderstorm setup', kind: 'setup', file: fj('nethtari/bottled-thunderstorm-setup.js'), campaigns: [FJ], actors: ['nethtari'], order: 31,
         v14: {file: fj('nethtari/v14/bottled-thunderstorm-setup.js')},
         does: 'All Bottled Thunderstorm activities with animations.'},
+    // 1.8.1: Nethtari (CotRQ), v14 only. Her copy gets Nethtari's own fixes first (same files), then the rework.
+    {id: 'nethtari-cotrq-base', title: 'Nethtari (CotRQ): Nethtari fixes', kind: 'character', campaigns: [FJ], actors: ['nethtari-cotrq'], order: 32,
+        v14: {file: fj('nethtari/v14/install-nethtari-fixes.js')},
+        does: 'Nethtari\'s own fixes on her CotRQ copy (Agonizing Blast, Eldritch Bident, Fiendish Vigor, Gift of the Protectors, Sentinel Raven, Soul of the Raven, Spell Sniper, Pearl of Power).'},
+    {id: 'nethtari-cotrq-thunderstorm', title: 'Nethtari (CotRQ): Bottled Thunderstorm setup', kind: 'setup', campaigns: [FJ], actors: ['nethtari-cotrq'], order: 33,
+        v14: {file: fj('nethtari/v14/bottled-thunderstorm-setup.js')},
+        does: 'All Bottled Thunderstorm activities with animations, on her CotRQ copy.'},
+    {id: 'nethtari-cotrq', title: 'Nethtari (CotRQ): Champion of the Raven Queen', kind: 'character', campaigns: [FJ], actors: ['nethtari-cotrq'], order: 34,
+        v14: {file: fj('nethtari/v14/install-cotrq-fixes.js')},
+        does: 'Raven Queen\'s Spellbook (+2 spell attack, +1 DC, spell points instead of pact slots while attuned), Knowledge of Past Lives (expanded list swap after a long rest), Pearl of Power as 3 points, Vestige Companion (her raven as a combat companion: forms, Divine Power, Vestige Power, Vestige Recovery). Run after Nethtari (CotRQ): Nethtari fixes.'},
     {id: 'quez-fixes', title: 'Quez fixes', kind: 'character', file: fj('quez/install-quez-fixes.js'), campaigns: [FJ], actors: ['quez'], order: 40,
         v14: {file: fj('quez/v14/install-quez-fixes.js')},
         does: 'Vitality of the Tree (v14: Demons Rage only), Demons Rage (v14: Demonic Shape window, Rage damage, Demonic Gamble), Great Weapon Master, Sentinel, Chieftain\'s Fury, Javelin of Lightning, Tina\'s Gravity Gloves.'},
@@ -169,7 +192,7 @@ export const ENTRIES = [
         does: 'Regain a Hit Die on a kill.'},
     {id: 'westly-fixes', title: 'Westly fixes', kind: 'character', file: fj('westly/install-westly-fixes.js'), campaigns: [FJ], actors: ['westly'], order: 50,
         v14: {file: fj('westly/v14/install-westly-fixes.js')},
-        does: 'Twin Blades, Radiant/Silent Strike, Goad, Awe, Fancy Footwork, Uncanny Dodge, Lucky, Skill Expert, Cloak of the Bat. (v14: Lucky is the world installer; Uncanny Dodge is Chris\'s Premades 2.)'},
+        does: 'Twin Blades, Radiant/Silent Strike, Goad, Awe, Fancy Footwork, Uncanny Dodge, Lucky, Skill Expert, Cloak of the Bat. (v14: Lucky is the world installer; Uncanny Dodge is Chris\'s Premades 2. 1.8.1: Percival\'s Fancy Hat casts Charm Person once a day; with the cloak and Blair\'s Shadow Boots, PIB\'s Outfit and its charges.)'},
     {id: 'westly-13-17', title: 'Swashbuckler 13 / 17', kind: 'levelup', file: fj('westly/install-swashbuckler-13-17.js'), campaigns: [FJ], actors: ['westly'], order: 51, manual: true,
         v14: {file: fj('westly/v14/install-swashbuckler-13-17.js')},
         does: 'Invigorate, Parrying Stance (13); Master Duelist (17). Run when he levels.'},
@@ -181,7 +204,7 @@ export const ENTRIES = [
         does: 'Spectral Tentacle: Slam and Grapple. (v14: a dnd5e Summon activity.)'},
     {id: 'vina-fixes', title: 'Vina fixes', kind: 'character', file: fj('vina/install-vina-fixes.js'), campaigns: [FJ], actors: ['vina'], order: 70,
         v14: {file: fj('vina/v14/install-vina-fixes.js')},
-        does: 'Potent Spellcasting, Sweet Treats, Divine Intervention, Warding Flare. (v14: Warding Flare is Chris\'s Premades 2.)'},
+        does: 'Potent Spellcasting, Sweet Treats, Divine Intervention, Warding Flare. (v14, 1.8.1: and the Sun Stone Amulet on her sheet.)'},
  
     // ---------------- Journey to the East ----------------
     {id: 'nox-fixes', title: 'Nox fixes', kind: 'character', file: jte('nox/install-nox-fixes.js'), campaigns: [JTE], actors: ['nox'], order: 20,
@@ -214,7 +237,7 @@ export const ENTRIES = [
         v14: {file: 'espalian-escapades/lyric/v14/install-lyric-fixes.js'}, campaigns: [EE], actors: ['lyric'], order: 40,
         does: 'Rename, Wild Shape, Starry Form, Fey Step, Trance, Absorb Elements. (v14: Wild Shape, Starry Form, Wild Companion and Absorb Elements are Chris\'s Premades 2; apply them in the Medkit first.)'},
 
-    // ---------------- Court of Ravenloft (v14: Nix Fix runs the Illrigger features Chris's Premades 2 doesn't have) ----------------
+    // ---------------- Court of Ravenloft (v14: Nix Fix runs its own Illrigger features; Chris's Premades 2.1.10+ has its own, not used) ----------------
     {id: 'illrigger-engine', title: 'Illrigger engine (seals)', kind: 'world', file: cr('world/install-illrigger-engine.js'), campaigns: [CR], order: 20,
         actors: ['sydmore', 'dayus', 'dracula', 'lucian', 'valintina', 'sydmore-boss', 'dayus-boss', 'lucian-boss', 'valintina-boss', 'octavian', 'zadimus'], allAtOnce: true,
         v14: {file: cr('world/v14/install-illrigger-engine.js')},

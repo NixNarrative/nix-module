@@ -19,6 +19,7 @@
 //  See docs/V14-PORT-COURT.md, step 1.
 // =====================================================================
 import {MODULE_ID} from '../constants.mjs';
+import {withFastAttack} from '../fast-attack.mjs';
 
 export const isCat = () => !globalThis.chrisPremades?.utils && !!globalThis.cat?.utils;
 export const engineId = () => globalThis.chrisPremades?.utils ? 'cpr1' : (globalThis.cat?.utils ? 'cat' : 'none');
@@ -114,12 +115,13 @@ function catAdapter() {
         delete r.confirmTargets;
         return r;
     };
+    // 1.8.1: the synthetic rolls also skip dnd5e's attack window (fast-attack.mjs; CAT 1.0.0 stopped passing autoFastAttack).
     const workflowUtils = {
-        syntheticItemRoll: (item, targets, o) => u.workflowUtils.syntheticItemRoll(item, docs(targets), opt(fixedTargets(targets, o))),
-        syntheticItemDataRoll: (itemData, actor, targets, o) => u.workflowUtils.syntheticItemDataRoll(itemData, actor, docs(targets), opt(fixedTargets(targets, o))),
-        syntheticActivityRoll: (activity, targets, o) => u.workflowUtils.syntheticActivityRoll(activity, docs(targets), opt(fixedTargets(targets, o))),
+        syntheticItemRoll: (item, targets, o) => u.workflowUtils.syntheticItemRoll(item, docs(targets), opt(withFastAttack(fixedTargets(targets, o)))),
+        syntheticItemDataRoll: (itemData, actor, targets, o) => u.workflowUtils.syntheticItemDataRoll(itemData, actor, docs(targets), opt(withFastAttack(fixedTargets(targets, o)))),
+        syntheticActivityRoll: (activity, targets, o) => u.workflowUtils.syntheticActivityRoll(activity, docs(targets), opt(withFastAttack(fixedTargets(targets, o)))),
         // CPR1: (activityData, item, actor, targets, opts). CAT: (activityData, item, targets, opts).
-        syntheticActivityDataRoll: (activityData, item, actor, targets, o) => u.workflowUtils.syntheticActivityDataRoll(activityData, item, docs(targets), opt(fixedTargets(targets, o))),
+        syntheticActivityDataRoll: (activityData, item, actor, targets, o) => u.workflowUtils.syntheticActivityDataRoll(activityData, item, docs(targets), opt(withFastAttack(fixedTargets(targets, o)))),
         bonusDamage: (wf, formula, o) => u.workflowUtils.bonusDamage(wf, formula, o),
         bonusAttack: (wf, formula) => u.workflowUtils.bonusAttack(wf, formula),
         modifyDamageAppliedFlat: (ditem, n, o) => u.workflowUtils.modifyDamageAppliedFlat(ditem, n, o),

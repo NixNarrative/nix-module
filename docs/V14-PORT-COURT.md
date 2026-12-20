@@ -5,7 +5,7 @@ Status: **steps 1-6 written and offline-checked, not table-tested** (2026-11-10)
 ## What the exports show
 - None of the six has any Nix Fix macro or flag. The v14 installers build from scratch on these sheets.
 - No "(Boss)" copies in the set, and no Juggernaut. Dracula still has the Blood Moon Blade (no Bloodrift yet).
-- **Chris's Premades 2 has no Illrigger automations.** The Illrigger features still carry their v13 identifiers (`flags.chris-premades.info.identifier`: balefulInterdict, infernalConduit, interdictBoon*, deathstrike, devastator, youDieOnMyCommand, masterOfHell...). Those are inert on v14 but readable, so our name/identifier lookups still find the items.
+- **Chris's Premades 2 had no Illrigger automations when this port was done** (CPR 2.1.10 added the base class and Painkiller; Nix Fix keeps its own, and since 1.8.1 marks the Court items "Ignore in mass apply" so CAT's Mass Apply doesn't replace them). The Illrigger features still carry their v13 identifiers (`flags.chris-premades.info.identifier`: balefulInterdict, infernalConduit, interdictBoon*, deathstrike, devastator, youDieOnMyCommand, masterOfHell...). Those are inert on v14 but readable, so our name/identifier lookups still find the items.
 - Petra: Chris's Premades 2 now automates **Wall of Death** (`wall-of-death`) and **Prismatic Wall** (`prismatic-wall`), Strength of the Grave (`preventDeath` generic), Teleport, the Summon spells. Innate Sorcery and Lucky are Midi automation notes. Metamagic items still carry v13 identifiers (inert).
 
 ## Why this isn't a straight port

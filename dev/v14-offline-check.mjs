@@ -169,7 +169,7 @@ const g = globalThis;
 // and one entry carries a number where dnd5e's source object belongs: asking for a path under it throws, as live.
 function mockPacks() {
     const DEFAULT_FIELDS = ['name', 'type', 'img', 'system.container', 'system.identifier', 'system.source'];
-    const pack = (collection, packageName, packageType, docs) => ({collection, documentName: 'Item', metadata: {packageName, packageType, id: collection},
+    const pack = (collection, packageName, packageType, docs, label = collection) => ({collection, documentName: 'Item', metadata: {packageName, packageType, id: collection, label},
         async getIndex({fields = []} = {}) {
             return docs.map(d => { const e = {_id: d._id, uuid: 'Compendium.' + collection + '.Item.' + d._id};
                 for (const f of new Set([...DEFAULT_FIELDS, ...fields])) setProperty(e, f, clone(getProperty(d, f))); return e; });
@@ -178,7 +178,12 @@ function mockPacks() {
     const spell = (id, name, rules) => ({_id: id, name, type: 'spell', img: '', system: {source: {book: '', rules}, identifier: name.toLowerCase().replace(/\s+/g, '-')}});
     return new Collection([
         ['world.odd-items', pack('world.odd-items', 'world', 'world', [{_id: 'oddSource000001', name: 'Blur', type: 'spell', img: '', system: {source: 1}}])],
-        ['dnd-players-handbook.spells', pack('dnd-players-handbook.spells', 'dnd-players-handbook', 'module', [spell('phbBlur00000001', 'Blur', '2024'), spell('phbHypnotic0001', 'Hypnotic Pattern', '2024')])]
+        ['dnd-players-handbook.spells', pack('dnd-players-handbook.spells', 'dnd-players-handbook', 'module', [spell('phbBlur00000001', 'Blur', '2024'), spell('phbHypnotic0001', 'Hypnotic Pattern', '2024')])],
+        // 1.8.1: spells Westly's hat / PIB's Outfit cast (Chris's Premades 2 has the 2024 ones; Gift of Gab / Fast Friends only in a D&D Beyond pack).
+        ['chris-premades.cpr-spells-2024', pack('chris-premades.cpr-spells-2024', 'chris-premades', 'module', [spell('zHaAWVlE6hB7camF', 'Charm Person', '2024'), spell('wSqfN94GpKMI23FN', 'Misty Step', '2024')])],
+        // 1.8.1: Nethtari (CotRQ)'s list swap reads the D&D Beyond pack by its label; a few list spells, the WoW ones left out on purpose.
+        ['world.ddb-spells', pack('world.ddb-spells', 'world', 'world', [spell('8vT481qN9X0p0uRb', 'Gift of Gab', ''), spell('BIR219uz6OM92YkX', 'Fast Friends', ''), spell('IzntKxzSFDVSJlSK', 'Charm Person', '2024'),
+            spell('ddbBane00000001', 'Bane', '2024'), spell('ddbMoonbeam0001', 'Moonbeam', '2024'), spell('ddbStarryWisp01', 'Starry Wisp', '2024')], 'DDB Spells')]
     ]);
 }
 // Fields the data models keep as objects (dnd5e 6.1.1 items / activities, Midi 14.7 activity fields, CAT macro lists).
@@ -224,6 +229,13 @@ g.fetch = async url => {
     return {ok: true, status: 200, text: async () => body};
 };
 g.MidiQOL = {};
+// 1.8.1: the Nix Fix API world installers call (the real item protector, scripts/protect-items.mjs).
+game.modules.set('nix-module', {id: 'nix-module', active: true, version: '1.8.1', title: 'Nix Fix', api: {protectItems: await import('../scripts/protect-items.mjs'), nixItems: await import('../scripts/nix-items.mjs'),
+    // 1.8.1: Nethtari (CotRQ) (scripts/cotrq.mjs, cotrq-vestige.mjs): the real data / helpers.
+    cotrq: (await import('../scripts/cotrq.mjs')).api(), cotrqVestige: (await import('../scripts/cotrq-vestige.mjs')).vestigeApi()}});
+game.items = new Collection();
+// 1.8.1: Items sidebar documents (the homebrew item installers).
+g.Item = {create: async d => { const it = makeItem(d, {uuid: 'World', get items() { return game.items; }}); game.items.set(it.id, it); return it; }};
 // World actors created by an installer (summon templates) join the mock world.
 g.Actor = {create: async d => { const a = makeActor(d); actors.set(a.id, a); return a; }};
 g.Folder = {create: async d => ({id: randomID(), ...d})};

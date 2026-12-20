@@ -38,10 +38,17 @@ import {registerVampireWeakness} from './vampire-weakness.mjs';
 import {registerRollTool} from './roll-tool.mjs';
 import {registerTargetPreview} from './target-preview.mjs';
 import {registerSentinelHalt} from './sentinel-halt.mjs';
-import {registerRollDedupe, registerRollDedupeSetting} from './roll-dedupe.mjs';
+import {registerRollDedupe, registerRollDedupeSetting, setRollGuard} from './roll-dedupe.mjs';
+import {carriesNixCode, protectItems, protectWorld} from './protect-items.mjs';
+import {registerFastAttackGlobal, registerFastAttackSetting, withFastAttack} from './fast-attack.mjs';
+import * as nixItems from './nix-items.mjs';
+import {registerCotrq} from './cotrq.mjs';
+import {registerVestige, vestigeApi} from './cotrq-vestige.mjs';
 
 // 1.7.9: nixRoll / nixRolls on globalThis from load, for embedded macros (the API copy is added at init).
 registerRollTool();
+// 1.8.1: nixFast(options) on globalThis for embedded macros (no dnd5e attack window on Nix Fix's extra attacks).
+registerFastAttackGlobal();
  
 let panel;
 const open = () => (panel ??= new NixPanel()).render({force: true});
@@ -55,6 +62,8 @@ Hooks.once('init', () => {
     s('lastCompatWarning', {scope: 'world', type: String, default: ''});
     // 1.8.0: no second dice window when Midi's save timeout runs out (scripts/roll-dedupe.mjs).
     try { registerRollDedupeSetting(); } catch (err) { console.error(TITLE + ' | roll dedupe setting', err); }
+    // 1.8.1: Nix Fix's extra attacks skip dnd5e's attack window (scripts/fast-attack.mjs).
+    try { registerFastAttackSetting(); } catch (err) { console.error(TITLE + ' | attack window setting', err); }
     game.settings.register(MODULE_ID, 'autoUpdate', {
         name: 'Apply automation updates on GM login',
         hint: 'When ' + TITLE + ' updates, automations that were already applied in this world are re-applied automatically the next time the GM logs in. New ones still wait for you.',
@@ -72,11 +81,25 @@ Hooks.once('init', () => {
         checkSettings, fixSettings, exportSettings, importSettings, pickAndImport,
         compatReport, detectEngine, currentCampaign, actorFor, bind,
         restorePlayerSettings, playerSettingsReport, clearPlayerSettings,
-        registry: {CAMPAIGNS, CHARACTERS, ENTRIES, entriesFor}
+        registry: {CAMPAIGNS, CHARACTERS, ENTRIES, entriesFor},
+        // 1.8.1: flags.cat.ignoreItem on items carrying Nix Fix code (CAT Mass Apply skips them).
+        protectItems: {carriesNixCode, protectItems, protectWorld},
+        withFastAttack,
+        // 1.8.1: homebrew item data + create / refresh helpers for the installers (scripts/nix-items.mjs).
+        nixItems
     };
     registerRollTool(game.modules.get(MODULE_ID).api);
     // 1.8.0: target marker preview in CAT's target pickers (macros opt in with api.targetPreview.TAG).
     game.modules.get(MODULE_ID).api.targetPreview = registerTargetPreview();
+    // 1.8.1: Nethtari (CotRQ): spell points, Knowledge of Past Lives, Vestige Companion (v14). At init: her slot rows are
+    // prepared before ready. Everything keys off items her CotRQ installer marked.
+    if (generation() >= 14) {
+        try {
+            game.modules.get(MODULE_ID).api.cotrq = registerCotrq();
+            registerVestige();
+            game.modules.get(MODULE_ID).api.cotrqVestige = vestigeApi();
+        } catch (err) { console.error(TITLE + ' | CotRQ', err); }
+    }
 });
  
 // A button in the Settings sidebar for the GM.
@@ -105,6 +128,8 @@ Hooks.once('ready', () => {
     if (generation() >= 14) try { api.sentinelHalt = registerSentinelHalt(); } catch (err) { console.error(TITLE + ' | Sentinel halt', err); }
     // 1.8.0: Midi's save timeout re-asking the same roll no longer opens a second dice window (v13 + v14).
     try { api.rollDedupe = registerRollDedupe(); } catch (err) { console.error(TITLE + ' | roll dedupe', err); }
+    // 1.8.1: Sun Stone Amulet, Hide of the Wild Guardian, PIB's Outfit (v14, dnd5e 6.1).
+    if (generation() >= 14) try { api.items = nixItems.registerNixItems({rollGuard: setRollGuard}); } catch (err) { console.error(TITLE + ' | items', err); }
 });
 
 // Court of Ravenloft runtime (Illrigger engine, Bloodrift, Dracula's boss kit, lieutenants, Petra's spells,
@@ -125,7 +150,7 @@ Hooks.once('ready', () => {
     api.juggernaut = registerJuggernaut();
 });
 
-// Court of Ravenloft on v14: the Illrigger class features Chris's Premades 2 doesn't have, as CAT
+// Court of Ravenloft on v14: Nix Fix's own Illrigger class features (Chris's Premades 2.1.10+ has its own; we keep ours), as CAT
 // function macros (court/illrigger-features.mjs). catReady only fires where CAT is active (v14).
 Hooks.once('catReady', () => {
     illriggerFeatures.registerIllriggerFeatures();

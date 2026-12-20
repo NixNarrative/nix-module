@@ -83,17 +83,25 @@ export function registerRollDedupe() {
     for (const method of METHODS) {
         if (typeof proto[method] !== 'function') continue;
         const target = 'CONFIG.Actor.documentClass.prototype.' + method;
+        // 1.8.1: a guard (Nine Lives, nix-items.mjs) runs around the deduplicated roll, so a Midi retry meets it once.
+        const guarded = (actor, wrapped, config, dialog, message) => {
+            const run = (c, d, m) => deduper.call(actor, method, wrapped, c, d, m);
+            return guards[method] ? guards[method](actor, run, config, dialog, message) : run(config, dialog, message);
+        };
         if (globalThis.libWrapper) {
             libWrapper.register(MODULE_ID, target, function (wrapped, config, dialog, message) {
-                return deduper.call(this, method, wrapped, config, dialog, message);
+                return guarded(this, wrapped, config, dialog, message);
             }, 'WRAPPER');
         } else {
             const original = proto[method];
             proto[method] = function (config, dialog, message) {
-                return deduper.call(this, method, (c, d, m) => original.call(this, c, d, m), config, dialog, message);
+                return guarded(this, (c, d, m) => original.call(this, c, d, m), config, dialog, message);
             };
         }
     }
     return api();
 }
 const api = () => ({pending: () => deduper?.pending() ?? 0, METHODS, SETTING});
+// 1.8.1: one guard per roll method: fn(actor, run, config, dialog, message); run() is the normal roll.
+const guards = {};
+export const setRollGuard = (method, fn) => { guards[method] = fn; };

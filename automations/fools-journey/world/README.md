@@ -86,7 +86,7 @@ Every file is a Foundry **Script** macro or a CPR **Embedded Macro**:
 - Goad: "can't make opportunity attacks against others" is a reminder only (Gambit can only switch off all of a creature's opportunity attacks).
 - Sentinel: the "takes the Disengage action" trigger is not automated.
 - Divine Intervention: if she already has the chosen spell prepared, a second copy shows in Innate Spellcasting until the cast finishes (concentration spells: until her next long rest).
-- Pistachio's Fancy Hat: on hold for a new homebrew.
+- Pistachio's Fancy Hat (now Percival's Fancy Hat): reworked in 1.8.1 on v14 (Charm Person once a day; PIB's Outfit set), scripts/nix-items.mjs. v13 keeps the old hat.
 
 ## Next step
 When the other campaigns' characters are done, everything here moves into one "Nix module" (see `claude/nix-module-plan.md`).

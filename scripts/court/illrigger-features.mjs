@@ -1,7 +1,8 @@
 // =====================================================================
 //  NIX FIX: Illrigger class features on Foundry v14 (CAT)
 //
-//  Chris's Premades 2 has no Illrigger. On v13 the Court leaned on Chris's Premades 1's
+//  Chris's Premades 2 had no Illrigger when this was written (2.1.10 added the base class and
+//  Painkiller; Nix Fix keeps its own, and 1.8.1 keeps CAT's Mass Apply off these items). On v13 the Court leaned on Chris's Premades 1's
 //  Illrigger automations (scripts/macros/2014/classFeatures/illrigger, CPR 1.5.51, MIT
 //  licence). This file ports the ones the Court sheets carry to CAT function macros,
 //  registered under the source 'nix-module'. Items, activities and effects only carry a
@@ -26,6 +27,7 @@ import {canUse, fixedTargets, fx, ident, teleport, toDoc, toObj} from './engine.
 import {conduitRange as conduitFt, sealRange} from './illrigger-range.mjs';
 import {legendaryResistance as juggernautLR} from './juggernaut.mjs';
 import {nixRoll} from '../roll-tool.mjs';
+import {specialItemUse, withFastAttack} from '../fast-attack.mjs';
 
 export const SOURCE = MODULE_ID;
 export const RULES = 'all';
@@ -33,7 +35,8 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&
 const U = () => globalThis.cat.utils;
 // 1.7.4: these go to CAT directly (not through engine.mjs's cpr() adapter), so they take the same
 // "no Target Confirmation on a roll at targets Nix Fix chose" option here (engine.mjs fixedTargets).
-const roll = (targets, o) => fixedTargets(targets, o);
+// 1.8.1: and no dnd5e attack window (fast-attack.mjs: CAT 1.0.0 stopped passing autoFastAttack).
+const roll = (targets, o) => withFastAttack(fixedTargets(targets, o));
 const inCombat = () => !!game.combat?.started;
 const firstOwner = doc => U().queryUtils.firstOwner(doc, true) ?? game.user.id;
 const say = (actor, html) => ChatMessage.create({speaker: ChatMessage.getSpeaker({actor}), content: html});
@@ -56,7 +59,7 @@ async function pickWeapon(actor, title) {
 async function featureAttack(actor, source, targets, title) {
     const w = await pickWeapon(actor, title ?? source.name);
     if (!w) return;
-    return U().workflowUtils.specialItemUse(w, Array.from(targets).map(toDoc), source, {consumeResources: true});
+    return specialItemUse(U(), w, Array.from(targets).map(toDoc), source, {consumeResources: true});
 }
 // 1.8.0: an activity's itemUses / activityUses costs, leaving out one item (the seal item, for boons).
 const costsOf = (act, skip) => (act?.consumption?.targets ?? []).map(t => {
@@ -370,7 +373,7 @@ async function infernalMajestyDeath(actor) {
     if (!await U().dialogUtils.confirm(item.name, actor.name + ' drops to 0 HP in Infernal Majesty. Use its death burst?', {userId: firstOwner(actor)})) return;
     const act = item.system.activities.find(a => a.identifier === 'death' || /death|explo|burst/i.test(a.name ?? ''))
         ?? item.system.activities.find(a => a.activation?.type !== 'bonus' && a.id !== item.system.activities.contents[0]?.id);
-    if (act) await U().workflowUtils.syntheticActivityRoll(act, [], {consumeResources: false, spellSlot: false});
+    if (act) await U().workflowUtils.syntheticActivityRoll(act, [], withFastAttack({consumeResources: false, spellSlot: false}));
     const tok = tokenOf(actor);
     if (tok) await U().documentUtils.update(tok.document, {hidden: true});
 }
@@ -422,7 +425,7 @@ async function vengefulShot({workflow}) {
         w = actor.items.get(id);
         if (!w) return;
     }
-    return U().workflowUtils.specialItemUse(w, Array.from(workflow.targets).map(toDoc), workflow.item, {consumeResources: true});
+    return specialItemUse(U(), w, Array.from(workflow.targets).map(toDoc), workflow.item, {consumeResources: true});
 }
 async function impalingShot({document: item, workflow}) {
     if (!workflow.hitTargets?.size || !U().workflowUtils.isAttackType(workflow, 'rangedWeaponAttack')) return;

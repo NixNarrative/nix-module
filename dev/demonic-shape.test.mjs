@@ -4,6 +4,9 @@
 // usage: node dev/demonic-shape.test.mjs
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+// 1.8.1: the installer macros call nixFast() (registered by Nix Fix at load, scripts/fast-attack.mjs).
+import {registerFastAttackGlobal} from '../scripts/fast-attack.mjs';
+registerFastAttackGlobal();
 
 const read = f => fs.readFileSync(new URL('../automations/fools-journey/quez/v14/' + f, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const SRC = read('install-quez-fixes.js');
@@ -199,7 +202,8 @@ for (const [o, re] of [[{left: 0}, /no Wild Shape uses left/], [{polymorphed: tr
 {
     const t = table({answer: {buttons: true, shape: 'p1', items: {belt: true}}});
     assert.equal(await run(text.pre, t.scope), true);
-    assert.deepEqual(t.log.rolls, [{config: {transform: {profile: 'p1'}}, options: {'nix-module': {demonicShape: true, items: [Q + '.Item.belt']}}}]);
+    // 1.8.1: nixFast adds autoFastAttack (scripts/fast-attack.mjs).
+    assert.deepEqual(t.log.rolls, [{config: {transform: {profile: 'p1'}}, options: {'nix-module': {demonicShape: true, items: [Q + '.Item.belt']}, workflowOptions: {autoFastAttack: true}}}]);
     assert.equal(await run(text.pre, {...t.scope, config: {midiOptions: t.log.rolls[0].options}}), undefined, 'the real use passes through');
     assert.equal(t.log.dialogs, 1);
     // after the transform: dnd5e brought the rage only

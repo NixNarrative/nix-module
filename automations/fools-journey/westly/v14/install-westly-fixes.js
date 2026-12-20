@@ -8,7 +8,9 @@
 //     Sneak Attack damage turns radiant / necrotic
 //   - Panache 5.5: Goad (1d6) and Awe (3d6) Cunning Strikes
 //   - Fancy Footwork 5.5 (no Opportunity Attacks from creatures he swung at)
-//   - Iysaya's Cloak of the Bat (fly only in dim light / darkness)
+//   - Illari's Cloak of the Bat (was Iysaya's; fly only in dim light / darkness)
+//   - 1.8.1: Percival's Fancy Hat (was Pistachio's): Charm Person once per day; with the cloak and Blair's Shadow
+//     Boots, the PIB's Outfit bond (one attunement, 9 charges, set spells, Nine Lives). Data and rules: scripts/nix-items.mjs
 //  Lucky is the world Lucky installer. Uncanny Dodge: Chris's Premades 2 spends the
 //  reaction itself, so ours is retired. Twin Blades bond, Panache text and Skill
 //  Expert merge were one-time v13 changes; this only checks them.
@@ -411,8 +413,16 @@ if (experts.length > 1) report.push('<li><b>' + experts.length + ' Skill Expert 
 const panache = actor.items.find(i => /^panache/i.test(i.name.trim()));
 if (panache?.system.activities?.size) report.push('<li><b>Panache</b> still has its old action: delete the activity (Goad and Awe replace it).</li>');
  
+// ---- 5b. Hat, cloak name, PIB's Outfit (1.8.1, scripts/nix-items.mjs) ------------------------------
+{
+    const items = game.modules.get('nix-module')?.api?.nixItems;
+    if (!items) report.push('<li><b>Hat / PIB\'s Outfit</b>: needs Nix Fix 1.8.1 or later.</li>');
+    else report.push(...await items.westlyOutfit(actor));
+}
+const byFlag = id => actor.items.find(i => i.flags?.['nix-module']?.identifier === id);
+ 
 // ---- 6. Cloak of the Bat ---------------------------------------------------------------------------
-const cloak = find(/cloak of the bat/i);
+const cloak = byFlag('pibCloak') ?? find(/cloak of the bat/i);
 if (!cloak) report.push('<li><b>Cloak of the Bat</b> not found.</li>');
 else {
     const fly = cloak.effects.find(e => e.getFlag('world', 'nixCloakFly'))
@@ -437,7 +447,7 @@ else {
 // ---- 7. Leftovers ------------------------------------------------------------------------------------
 {
     const later = [];
-    const hat = find(/fancy hat/i);
+    const hat = byFlag('pibHat') ?? find(/fancy hat/i);
     if (hat && (hat.flags?.['chris-premades']?.embeddedMacros ?? []).length) { await hat.update({'flags.chris-premades.embeddedMacros': []}); }
     const auras = actor.effects.filter(e => /^aura of (protection|courage)/i.test(e.name));
     if (auras.length) later.push('Aura effects on him (' + auras.map(e => e.name).join(', ') + ') come from a Paladin nearby when exported; nothing to do.');

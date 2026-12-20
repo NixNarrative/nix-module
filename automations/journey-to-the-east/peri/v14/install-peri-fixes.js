@@ -108,7 +108,7 @@ const rageSurge = async () => {
     const already = game.messages.contents.slice(-10).some(m => (m.timestamp ?? 0) >= since && m.speaker?.actor === me.id
         && (/wild surge/i.test(String(m.flavor ?? '') + String(m.content ?? '')) || m.rolls?.some(r => r.dice?.[0]?.faces === 8)));
     if (already) return;
-    await workflowUtils.syntheticActivityRoll(act, [], {consumeResources: false});
+    await workflowUtils.syntheticActivityRoll(act, [], nixFast({consumeResources: false}));
 };
  
 // ---- Wild Surge animations ---------------------------------------------------------------------
@@ -230,7 +230,7 @@ const gwmHew = async () => {
     if (!target) return;
     if (inCombat) await MidiQOL.setBonusActionUsed(me);
     const activity = workflow.activity;
-    setTimeout(() => workflowUtils.syntheticActivityRoll(activity, [target.document ?? target], {options: {workflowOptions: {targetConfirmation: 'none', nixHew: true}}}), 400);
+    setTimeout(() => workflowUtils.syntheticActivityRoll(activity, [target.document ?? target], nixFast({options: {workflowOptions: {targetConfirmation: 'none', nixHew: true}}})), 400);
 };
  
 // ---- Mage Slayer (Guarded Mind): save / actorBonus / 300 --------------------------------------

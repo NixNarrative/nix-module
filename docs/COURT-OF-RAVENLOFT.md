@@ -193,7 +193,7 @@ Installer generated from `tools/court-boss-build/juggernaut-core.js`; NPC sheet 
 
 ## CPR's Illrigger coverage
 CPR 1.x (v13) has Illrigger as legacy content in scripts/macros/2014/classFeatures/illrigger: core class, all combat masteries, every interdict boon, Painkiller subclass only.
-No Sanguine Knight, Shadowmaster, Hellspeaker or Architect of Ruin. CPR 2.x (v14, CAT) has no Illrigger at all, so a v14 port means Nix Fix carries the whole class (the engine hooks Midi directly, so most of it should carry over).
+No Sanguine Knight, Shadowmaster, Hellspeaker or Architect of Ruin. CPR 2 (v14, CAT) had no Illrigger when the Court was ported, so on v14 Nix Fix carries the whole class (the engine hooks Midi directly). CPR 2.1.10 added its own Illrigger (base class and Painkiller); Nix Fix keeps using its own (the Court items are marked "Ignore in mass apply" so CAT doesn't swap them, 1.8.1). Ours vs CPR's is an open decision (NEXT-UPDATE-LIST).
 Medkit matches by item name. DDB bundles several features into one item, so CPR can't match them.
 
 ## Bugs in CPR 1.5.51 balefulInterdict.js (fixed by the engine for marked actors)

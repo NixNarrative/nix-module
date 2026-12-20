@@ -169,6 +169,8 @@ export function startRecording() {
     });
 
     return {
+        // Documents changed or created so far (1.8.1: the runner marks Nix Fix items among them for CAT).
+        touched: () => [...changed.keys(), ...created],
         async stop() {
             await new Promise(r => setTimeout(r, 300));   // let trailing updates land
             for (const [n, id] of hooks) Hooks.off(n, id);

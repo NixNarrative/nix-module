@@ -4,6 +4,9 @@
 // usage: node dev/counterspell-followup.test.mjs
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+// 1.8.1: the installer macros call nixFast() (registered by Nix Fix at load, scripts/fast-attack.mjs).
+import {registerFastAttackGlobal} from '../scripts/fast-attack.mjs';
+registerFastAttackGlobal();
 
 const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
 const src = p => fs.readFileSync(new URL('../automations/fools-journey/world/v14/' + p, import.meta.url), 'utf8');

@@ -97,7 +97,10 @@ export function haltEffect(feat) {
 async function putBack(token, start) {
     if (!start) return false;
     if (token.x === start.x && token.y === start.y) return true;
-    const waypoint = {x: start.x, y: start.y, action: 'displace', snapped: true};
+    // 1.8.1: 'displace' is a teleport (Foundry 14), and CAT 0.1.12+ ends a grapple when either token teleports. A token
+    // in a CAT grapple goes back with CAT's forced move instead: the grapple holds while the other creature is in reach.
+    const action = globalThis.CONFIG?.Token?.movement?.actions?.catForce && Array.from(token.actor?.effects ?? []).some(e => e.flags?.cat?.grapple) ? 'catForce' : 'displace';
+    const waypoint = {x: start.x, y: start.y, action, snapped: true};
     if (start.elevation !== undefined) waypoint.elevation = start.elevation;
     try {
         if (typeof token.move === 'function') return await token.move([waypoint], {method: 'api', autoRotate: false, showRuler: false,

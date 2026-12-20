@@ -87,6 +87,12 @@ calls.length = 0; chat.length = 0; actor.effects = [];
 await H.applyHalt('Scene.s.Token.v', {name: 'Quez'}, feat('Sentinel'));
 assert.deepEqual(calls[1], ['move', {x: 0, y: 200, action: 'displace', snapped: true, elevation: 0}, true]);
 
+// 1.8.1: in a CAT grapple (CAT 0.1.12+ ends grapples on a teleport): CAT's forced move, not 'displace'
+calls.length = 0; chat.length = 0; actor.effects = [{id: 'g', name: 'Grappling', flags: {cat: {grapple: {tokenId: 'x', reach: 5}}}}];
+globalThis.CONFIG = {...(globalThis.CONFIG ?? {}), Token: {movement: {actions: {catForce: {}, displace: {teleport: true}}}}};
+await H.applyHalt('Scene.s.Token.v', {name: 'Quez'}, feat('Sentinel'));
+assert.deepEqual(calls[1], ['move', {x: 0, y: 200, action: 'catForce', snapped: true, elevation: 0}, true]);
+
 // someone else's move: can't stop it, still Speed 0
 calls.length = 0; chat.length = 0;
 token.movement = {user: {id: 'player'}, origin: {x: 1, y: 2}};

@@ -16,6 +16,7 @@ import {MODULE_ID, TITLE} from './constants.mjs';
 import {CHARACTERS, ENTRIES} from './registry.mjs';
 import {detectEngine} from './compat.mjs';
 import {hasChanges, saveUndo, startRecording} from './undo.mjs';
+import {protectTouched} from './protect-items.mjs';
  
 const cache = new Map();
  
@@ -36,7 +37,8 @@ export function hash(str) {
 // Retired on this engine (Chris's Premades 2 does it)?
 export const isRetired = (entry, engine = detectEngine()) => engine.id === 'cat' && !!entry.v14?.retired;
 // Is this entry available on this engine?
-export const isPorted = (entry, engine = detectEngine()) => engine.id !== 'cat' || (!!entry.v14?.file && !entry.v14?.retired);
+// 1.8.1: entries without a v13 file (v14-only world installers) don't run on v13 either.
+export const isPorted = (entry, engine = detectEngine()) => engine.id !== 'cat' ? !!entry.file : (!!entry.v14?.file && !entry.v14?.retired);
 // Who this entry runs on, on this engine. v14.actors overrides (the v14 sheets are the boss
 // versions, so a lieutenant's boss kit runs on the lieutenant there, not on a "(Boss)" copy).
 export const actorsOf = (entry, engine = detectEngine()) => (engine.id === 'cat' && entry.v14?.actors) || entry.actors || [];
@@ -268,6 +270,13 @@ export async function runEntry(entry, {silent = false} = {}) {
     } catch (err) {
         console.error(TITLE + ' | ' + entry.id + ' failed', err);
         failure = err;
+    }
+    // 1.8.1: v14 items this run wrote Nix Fix code to get flags.cat.ignoreItem (CAT's Mass Apply skips them).
+    if (recorder && engine.id === 'cat' && !early) {
+        try {
+            const marked = await protectTouched(recorder.touched());
+            if (marked.length) extra += ' Kept out of CAT\'s Mass Apply: ' + marked.join(', ') + '.';
+        } catch (err) { console.warn(TITLE + ' | could not mark items for CAT Mass Apply', err); }
     }
     const undo = recorder ? await recorder.stop() : null;
     const ok = !early && !failure;
